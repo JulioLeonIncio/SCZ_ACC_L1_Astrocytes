@@ -1,0 +1,361 @@
+---
+title: "Replication in the Ruzicka et al. snRNA-seq cohort"
+author: "J. Leon"
+output: html_document
+---
+
+Ruzicka et al. 2024 prefrontal snRNA-seq, re-analysed from the nuclei with our pipeline (their differential-expression calls are
+not used). Donor = corrected ID + cohort (the pooled identifier SZ57 is split by cohort): 99 donors in our DE set (56 CON, 43 SCZ);
+95 donors (53 CON, 42 SCZ) with ≥ 30 astrocyte nuclei in the subtype analyses. The published Ruzicka et al. analysis used 90 donors.
+The Ruzicka astrocyte subclusters are also mapped onto the LIBD dlPFC Visium sections (see Replication_LIBD_dlPFC.Rmd).
+Our ACC data are on Synapse (syn61253365); the ACC tables used here are written by the other files of this repository.
+Steps on the full objects (Seurat, MAST, cell2location) were run on a SLURM cluster.
+
+Figures: Fig. 3h, 4f; Extended Data Fig. 5a–g; Supplementary Table 8.
+
+```{r setup}
+library(Seurat)
+library(harmony)
+library(MAST)
+library(limma)
+library(edgeR)
+library(Matrix)
+library(data.table)
+library(ggplot2)
+library(dplyr)              # loaded last so filter(), count() etc. are dplyr's
+
+ruzicka_dir <- "external/Ruzicka2024"         # Seurat object of the Ruzicka et al. nuclei (corrected donor IDs, Azimuth labels); see README
+acc_dir     <- "results"                      # ACC tables and objects written by the other files
+c2l_dir     <- "c2l"                          # cell2location bundles
+out_dir     <- "results/replication"
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+
+reactive_20 <- c("GFAP", "VIM", "SERPINA3", "CD44", "CHI3L1", "CHI3L2", "C3", "TIMP1", "CP", "OSMR",
+                 "STC1", "CXCL14", "IFI6", "AQP1", "AQP4", "TNC", "HSPB1", "A2M", "GBP2", "EMP1")   # ACC reactive-astrocyte program (Fig. 2)
+layers <- c("L1", "L2/3/4", "L5", "L6", "WM")
+cliff <- function(con, scz) mean(sign(outer(scz, con, "-")))                           # Cliff's delta, SCZ vs CON
+
+# Donor-pseudobulk limma-voom, SCZ vs CON; a categorical covariate with one level in the subset is dropped
+pseudobulk_de <- function(counts, meta, donor, dx, factors, numerics, min_donors, impute = FALSE) {
+  donors <- factor(meta[[donor]])
+  if (nlevels(donors) < 2 * min_donors) return(NULL)
+  summed <- as.matrix(counts %*% t(fac2sparse(donors)))                                 # genes x donors
+  info <- unique(meta[, c(donor, dx, factors, numerics)])
+  info <- info[match(colnames(summed), info[[donor]]), ]
+  info$Dx <- factor(as.character(info[[dx]]), levels = c("CON", "SCZ"))
+  if (sum(info$Dx == "CON") < min_donors || sum(info$Dx == "SCZ") < min_donors) return(NULL)
+  if (impute) for (v in numerics) info[[v]][is.na(info[[v]])] <- median(info[[v]], na.rm = TRUE)
+  summed <- summed[!grepl("^(MT-|MTRNR|RPL|RPS|MRPL|MRPS)", rownames(summed)), ]
+  y <- DGEList(summed)
+  y <- y[filterByExpr(y, group = info$Dx), , keep.lib.sizes = FALSE]
+  if (nrow(y) < 200) return(NULL)
+  y <- calcNormFactors(y)
+  factors <- factors[sapply(factors, function(f) length(unique(info[[f]])) > 1)]
+  design <- model.matrix(reformulate(c("Dx", factors, numerics)), data = info)
+  tt <- topTable(eBayes(lmFit(voom(y, design), design)), coef = "DxSCZ", number = Inf, sort.by = "none")
+  data.table(gene = rownames(tt), n_CON = sum(info$Dx == "CON"), n_SCZ = sum(info$Dx == "SCZ"), logFC = tt$logFC, P = tt$P.Value, padj = tt$adj.P.Val)
+}
+
+# Module score per nucleus, mean per subcluster, z across subclusters
+score_subclusters <- function(obj, sets) {
+  for (s in names(sets)) obj <- AddModuleScore(obj, features = list(intersect(sets[[s]], rownames(obj))), name = paste0(s, "_"))
+  scale(sapply(names(sets), function(s) tapply(obj@meta.data[[paste0(s, "_1")]], obj$subcluster, mean)))
+}
+
+# Raw counts + metadata as a MatrixMarket bundle for cell2location
+write_bundle <- function(counts, meta, prefix) {
+  dir.create(dirname(prefix), recursive = TRUE, showWarnings = FALSE)
+  writeMM(as(counts, "CsparseMatrix"), paste0(prefix, "_matrix.mtx"))
+  writeLines(rownames(counts), paste0(prefix, "_genes.tsv"))
+  writeLines(colnames(counts), paste0(prefix, "_barcodes.tsv"))
+  write.csv(meta, paste0(prefix, "_meta.csv"))
+}
+```
+
+## 1. Nuclei with corrected donor IDs
+
+```{r ruzicka-load}
+ruz <- readRDS(file.path(ruzicka_dir, "Ruzicka_correctedID.rds"))     # new_annotation (8 types), predicted.subclass (Allen), Celltype (theirs)
+DefaultAssay(ruz) <- "RNA"
+ruz <- DietSeurat(JoinLayers(ruz), assays = "RNA", dimreducs = Reductions(ruz))
+ruz$donor <- paste(ruz$ID, ruz$Cohort, sep = "_")
+ruz$State <- factor(ifelse(ruz$Phenotype %in% c("SZ", "SCZ"), "SCZ", "CON"), levels = c("CON", "SCZ"))
+ruz$PMI   <- as.numeric(ruz$PMI)
+ruz <- NormalizeData(ruz)
+```
+
+## 2. SCZ vs CON per cell type, donor pseudobulk (Supplementary Table 8)
+
+`~ diagnosis + sex + cohort + age + PMI`, ≥ 3 donors per group, at both label levels. Strict tier: adjusted P < 0.01 and fold change > 1.2;
+nominal tier: adjusted P < 0.05 and fold change > 1.15. A per-nucleus MAST discovery tier (`~ diagnosis + cohort + sex + age + PMI + CDR`,
+≤ 30,000 nuclei per type) was also run.
+
+```{r ruzicka-de}
+counts <- LayerData(ruz, assay = "RNA", layer = "counts")
+ruzicka_de <- list()
+for (level in c("new_annotation", "predicted.subclass")) {
+  for (type in setdiff(unique(as.character(ruz@meta.data[[level]])), c("VLMC", "Endo", "Pericytes", "exclude", NA))) {
+    cells <- which(ruz@meta.data[[level]] == type)
+    res <- pseudobulk_de(counts[, cells], ruz@meta.data[cells, ], "donor", "State", c("Gender", "Cohort"), c("Age", "PMI"), min_donors = 3)
+    if (!is.null(res)) ruzicka_de[[paste(level, type)]] <- res[, `:=`(level = level, celltype = type)]
+  }
+}
+ruzicka_de <- rbindlist(ruzicka_de)
+ruzicka_de[, tier := fifelse(padj < 0.01 & abs(logFC) > log2(1.2), "strict", fifelse(padj < 0.05 & abs(logFC) > log2(1.15), "nominal", "ns"))]
+fwrite(ruzicka_de, file.path(out_dir, "ruzicka_pseudobulk_DE.csv"))
+```
+
+## 3. Concordance with the ACC per cell type (Fig. 3h; Supplementary Table 8d)
+
+Ruzicka subclasses mapped to an ACC type are averaged per gene. Spearman ρ over shared genes; sign concordance of the ACC-nominated genes,
+binomial test against 0.5. Fig. 3h: ACC per-nucleus MAST, nominated = adjusted P < 0.05. Supplementary Table 8d: ACC donor pseudobulk, nominated = P < 0.05.
+
+```{r fig3h}
+label_map <- list("L2/3 IT" = "L2/3 IT", "L5 IT" = "L5 IT", "L5 ET/NP" = c("L5 ET", "L5/6 NP"), "L6 CT" = "L6 CT", "L6 IT" = c("L6 IT", "L6 IT Car3"),
+                  "L6b" = "L6b", "PVALB" = "Pvalb", "SST" = c("Sst", "Sst Chodl"), "VIP" = "Vip", "LAMP5" = "Lamp5", "SNCG" = "Sncg",
+                  "Astro" = "Astro", "Oligo" = "Oligo", "OPC" = "OPC", "Micro-PVM" = "Micro-PVM")
+concordance <- function(ours) rbindlist(lapply(names(label_map), function(type) {
+  theirs <- ruzicka_de[level == "predicted.subclass" & celltype %in% label_map[[type]], .(ruz = mean(logFC)), by = gene]
+  both <- merge(ours[fine == type], theirs, by = "gene")[is.finite(lfc) & is.finite(ruz)]
+  if (nrow(both) < 50) return(NULL)
+  nominated <- both[p < 0.05]
+  agree <- sum(sign(nominated$lfc) == sign(nominated$ruz))
+  data.table(fine = type, n_shared = nrow(both), rho = cor(both$lfc, both$ruz, method = "spearman"), n_nominated = nrow(nominated),
+             sign_concordance = if (nrow(nominated) >= 10) agree / nrow(nominated) else NA,
+             binom_p = if (nrow(nominated) >= 10) binom.test(agree, nrow(nominated), 0.5)$p.value else NA)
+}))
+acc_mast <- fread(file.path(acc_dir, "snRNAseq/MAST_SCZvsCON_all.csv"))
+fig3h <- concordance(acc_mast[, .(fine, gene, lfc = avg_log2FC, p = p_val_adj)])
+acc_pb <- fread(file.path(acc_dir, "snRNAseq/pseudobulk_SCZvsCON_all.csv"))             # fine, gene, pb_log2FC, pb_p
+st8d <- concordance(acc_pb[, .(fine, gene, lfc = pb_log2FC, p = pb_p)])
+ggplot(fig3h[!fine %in% c("VLMC", "Endo", "L5 ET/NP", "L6b", "SNCG")], aes(rho, fine, fill = rho >= 0)) + geom_col()   # Fig. 3h (types tested in Fig. 3f)
+```
+
+Supplementary Table 8e: the Fig. 4 program genes in astrocytes (Ruzicka |log2FC| > 0.02), and cameraPR of our SCZ-up program genes on the Ruzicka statistic.
+
+```{r st8e}
+program <- fread(file.path(acc_dir, "astrocytes/MAST_SCZvsCON_withThemes.csv"))[!is.na(theme) & theme != "", unique(gene)]
+ruz_astro <- ruzicka_de[level == "new_annotation" & celltype == "Astro"][, stat := sign(logFC) * qnorm(pmax(pmin(1 - P / 2, 1 - 1e-12), 1e-12))]
+st8e <- merge(acc_pb[fine == "Astro", .(gene, ours = pb_log2FC)], ruz_astro[, .(gene, ruz = logFC)], by = "gene")[gene %in% program]
+st8e[abs(ruz) > 0.02, .(n = .N, concordant = mean(sign(ours) == sign(ruz)), rho = cor(ours, ruz, method = "spearman"))]
+ranks <- setNames(ruz_astro$stat, ruz_astro$gene)
+ranks <- ranks[is.finite(ranks)]
+cameraPR(ranks, list(reactive_up = which(names(ranks) %in% st8e[ours > 0, gene])))
+```
+
+## 4. ACC astrocyte subtypes transferred onto the Ruzicka astrocytes
+
+Reference: our ACC astrocytes (`Astro_Subtypes`: L1, GM_I–GM_IV, WM). Query: Ruzicka nuclei with `new_annotation == "Astro"`, projected on the
+reference's 2,000 variable features and 30 PCs.
+
+```{r transfer}
+astro_ref <- readRDS(file.path(acc_dir, "snRNAseq/SCZ_combined_multiRNA_sgl_fil_Astro.rds"))
+DefaultAssay(astro_ref) <- "RNA"
+astro_ref <- NormalizeData(JoinLayers(astro_ref))
+astro_ref <- RunPCA(ScaleData(FindVariableFeatures(astro_ref, nfeatures = 2000)), npcs = 30)
+
+astro <- subset(ruz, subset = new_annotation == "Astro")
+features <- intersect(VariableFeatures(astro_ref), rownames(astro))
+astro <- RunPCA(ScaleData(astro, features = features), features = features, npcs = 30)
+anchors <- FindTransferAnchors(reference = astro_ref, query = astro, dims = 1:30, reference.reduction = "pca",
+                               normalization.method = "LogNormalize", features = features)
+predicted <- TransferData(anchorset = anchors, refdata = as.character(astro_ref$Astro_Subtypes), dims = 1:30)
+astro$pred_subtype <- predicted$predicted.id
+astro$pred_score   <- predicted$prediction.score.max
+```
+
+These transferred labels were also tested by donor pseudobulk (nuclei with prediction score ≥ 0.5, subtypes with ≥ 200 such nuclei, same model
+as section 2): `pseudobulk_de(counts, meta, "donor", "State", c("Cohort", "Gender"), c("Age", "PMI"), min_donors = 3)` per subtype and for all astrocytes.
+
+## 5. Astrocyte subclusters A0–A5
+
+As for the ACC astrocytes: SCTransform per donor (donors with ≥ 30 astrocytes), 3,500 integration features without mitochondrial/ribosomal genes,
+Harmony on donor, resolution 0.1; subclusters under 50 nuclei dropped.
+
+```{r subcluster}
+set.seed(1)
+astro_sub <- astro[, astro$donor %in% names(which(table(astro$donor) >= 30))]           # 95 donors
+astro_list <- lapply(SplitObject(astro_sub, split.by = "donor"), SCTransform, assay = "RNA", vst.flavor = "v2")   # a donor that fails is left out
+features <- SelectIntegrationFeatures(object.list = astro_list, nfeatures = 4000)
+features <- head(features[!grepl("^(MT-|RPL|RPS|MRPL|MRPS)", features, ignore.case = TRUE)], 3500)
+astro_sub <- merge(astro_list[[1]], y = astro_list[-1], merge.data = TRUE)
+VariableFeatures(astro_sub) <- features
+astro_sub <- RunHarmony(RunPCA(astro_sub), group.by.vars = "donor")
+astro_sub <- RunUMAP(astro_sub, reduction = "harmony", dims = 1:30)
+astro_sub <- FindClusters(FindNeighbors(astro_sub, reduction = "harmony", dims = 1:30), resolution = 0.1)
+astro_sub <- astro_sub[, !astro_sub$seurat_clusters %in% names(which(table(astro_sub$seurat_clusters) < 50))]
+astro_sub$subcluster <- paste0("A", as.integer(droplevels(astro_sub$seurat_clusters)) - 1)
+
+# One-vs-rest markers of the Ruzicka subclusters and of the ACC subtypes
+DefaultAssay(astro_sub) <- "RNA"
+astro_sub <- NormalizeData(JoinLayers(astro_sub, assay = "RNA"))
+Idents(astro_sub) <- "subcluster"
+markers <- FindAllMarkers(astro_sub, only.pos = TRUE, min.pct = 0.25, logfc.threshold = 0.25)
+Idents(astro_ref) <- "Astro_Subtypes"
+ref_markers <- as.data.table(FindAllMarkers(astro_ref, only.pos = TRUE, min.pct = 0.25, logfc.threshold = 0.25))
+ref_markers <- ref_markers[!grepl("^(MT-|MTRNR|RP[LS]|MRP[LS]|HB[AB]|MALAT1)", gene)]
+```
+
+## 6. Naming the subclusters (Extended Data Fig. 5d)
+
+The dlPFC Visium object comes from `Replication_LIBD_dlPFC.Rmd` (run that file first).
+
+(i) dlPFC L1 / GM / WM astrocyte signatures from the LIBD Visium (uses `libd` from section 9): spots in the top quartile of an
+ALDH1L1/AQP4/GLUL score, ≤ 120 per layer class and donor; MAST mixed model, GM as reference; L1 vs WM taken from the two GM contrasts
+(difference of coefficients, larger P). Signature = adjusted P < 0.05 and |log2FC| > 0.15 in both contrasts, minus neuronal, blood and oligodendrocyte genes.
+Subclusters were also scored on Sosunov-type (GLUL/SLC1A3/SLC1A2 low, GFAP/CD44 high), Escartin reactive and heat-shock/dissociation sets and
+inspected on a discriminator dot plot.
+
+```{r pfc-signatures}
+libd <- readRDS(file.path(out_dir, "libd_dlpfc_banksy.rds"))
+libd_counts <- LayerData(libd, assay = "Spatial", layer = "counts")
+libd <- AddModuleScore(libd, features = list(c("ALDH1L1", "AQP4", "GLUL")), name = "PanAstro", assay = "Spatial")
+libd$Spatial_Class <- case_when(libd$domain_layer %in% c("L1", "WM") ~ libd$domain_layer, libd$domain_layer %in% c("L2/3/4", "L5", "L6") ~ "GM")
+spots <- data.table(libd@meta.data, spot = colnames(libd))[PanAstro1 >= quantile(libd$PanAstro1, 0.75) & !is.na(Spatial_Class)]
+set.seed(1)
+keep <- spots[, .(spot = if (.N > 120) sample(spot, 120) else spot), by = .(Spatial_Class, Donor)]$spot
+astro_spots <- NormalizeData(subset(libd, cells = keep))
+expr <- GetAssayData(astro_spots, assay = "Spatial", layer = "data")
+expr <- expr[!grepl("^MT-|^MTR|^RPL|^RPS|^MRPL|^MRPS", rownames(expr)), ]
+expr <- expr[rowMeans(expr > 0) >= 0.1, ]
+cdata <- data.frame(wellKey = colnames(expr), Spatial_Class = factor(astro_spots$Spatial_Class, levels = c("GM", "L1", "WM")),
+                    Diagnosis = factor(astro_spots$Diagnosis), Sex = factor(astro_spots$Sex), Donor = factor(astro_spots$Donor),
+                    CDR = colMeans(expr > 0), PanAstro_scaled = scale(astro_spots$PanAstro1)[, 1])
+sca <- FromMatrix(as.matrix(expr), cData = cdata, fData = data.frame(primerid = rownames(expr), row.names = rownames(expr)), check_sanity = FALSE)
+fit <- zlm(~ Spatial_Class + Diagnosis + Sex + CDR + PanAstro_scaled + (1 | Donor), sca, method = "glmer", ebayes = FALSE, strictConvergence = FALSE)
+lrt <- function(term) {
+  s <- summary(fit, doLRT = term)$datatable
+  merge(s[component == "H" & contrast == term, .(gene = primerid, pvalue = `Pr(>Chisq)`)],
+        s[component == "C" & contrast == term, .(gene = primerid, lfc = coef)], by = "gene")[, padj := p.adjust(pvalue, "BH")]
+}
+L1_vs_GM <- lrt("Spatial_ClassL1")
+WM_vs_GM <- lrt("Spatial_ClassWM")
+L1_vs_WM <- merge(L1_vs_GM[, .(gene, l1 = lfc, p1 = pvalue)], WM_vs_GM[, .(gene, wm = lfc, p2 = pvalue)], by = "gene")
+L1_vs_WM[, `:=`(lfc = l1 - wm, pvalue = pmax(p1, p2))][, padj := p.adjust(pvalue, "BH")]
+
+up   <- function(d) d[padj < 0.05 & lfc > 0.15, gene]
+down <- function(d) d[padj < 0.05 & lfc < -0.15, gene]
+not_astro <- c("SNAP25", "NRGN", "NEFL", "NEFM", "NEFH", "MAP2", "MAP1A", "MAP1B", "GAP43", "STMN2", "STMN1", "STMN4", "VSNL1", "RBFOX3", "RBFOX1",
+  "SYT1", "SYT4", "SYP", "SYN1", "SYN2", "TUBB3", "TUBA1B", "TUBA1A", "TUBB2A", "YWHAH", "OLFM1", "CHN1", "TMSB10", "CNR1", "SCG3", "SCG2", "SCG5",
+  "CALD1", "LMO4", "MEG3", "INA", "ENO2", "GRIA1", "GRIA2", "GRIN1", "CAMK2A", "DNM1", "NRXN1", "NRXN3", "SNCA", "THY1", "UCHL1", "BASP1", "NCDN",
+  "CKB", "ATP1B1", "MLLT11", "CELF4", "NSG1", "NSG2", "CLU2", "PCSK1N", "RTN1", "CHGA", "CHGB", "RESP18", "SLC17A7", "GAD1", "GAD2",   # neuronal
+  "HBA1", "HBA2", "HBB", "HBD", "ALAS2", "HBM", "HBQ1",                                                                              # blood
+  "PLP1", "MBP", "MOBP", "MOG", "MAG", "CNP", "CLDN11", "ST18", "CTNNA3", "OPALIN", "ASPA", "MAL", "CARNS1", "PPP1R14A", "TF", "QDPR", "ERMN",
+  "SEPT4", "ANLN")                                                                                                                   # oligodendrocyte
+pfc_signatures <- list(PFC_L1 = setdiff(intersect(up(L1_vs_GM), up(L1_vs_WM)), not_astro),
+                       PFC_GM = setdiff(intersect(down(L1_vs_GM), down(WM_vs_GM)), not_astro),
+                       PFC_WM = setdiff(intersect(up(WM_vs_GM), down(L1_vs_WM)), not_astro))
+score_subclusters(astro_sub, pfc_signatures)
+```
+
+(ii) The ACC signatures of Fig. 4 (Extended Data Fig. 5d): top 100 markers of ACC L1 and of WM, top 40 of each GM subtype (adjusted P < 0.05, log2FC > 0.5).
+
+```{r ed5d}
+ref_top <- ref_markers[p_val_adj < 0.05 & avg_log2FC > 0.5][order(-avg_log2FC)]
+acc_signatures <- list(ACC_L1 = ref_top[cluster == "L1", head(gene, 100)],
+                       ACC_GM = unique(ref_top[cluster %in% c("GM_I", "GM_II", "GM_III", "GM_IV"), head(gene, 40), by = cluster]$V1),
+                       ACC_WM = ref_top[cluster == "WM", head(gene, 100)])
+acc_z <- score_subclusters(astro_sub, acc_signatures)
+labels <- c(A0 = "GM_II", A1 = "ILA", A2 = "WM", A3 = "GM_III", A4 = "Reactive", A5 = "GM_I")    # names used from here on
+ggplot(as.data.frame(as.table(acc_z)), aes(Var2, paste(Var1, labels[as.character(Var1)]), fill = Freq)) + geom_tile() +
+  scale_fill_gradient2(limits = c(-1.8, 1.8), oob = scales::squish)                                  # Extended Data Fig. 5d
+```
+
+## 7. Reactive program by diagnosis per subtype (Fig. 4f)
+
+12-gene reactive score per nucleus, averaged per donor and subcluster. Fig. 4f plots the group medians; "all astrocytes" averages each donor's subcluster means.
+
+```{r fig4f}
+reactive_12 <- c("GFAP", "VIM", "SERPINA3", "CHI3L1", "OSMR", "CP", "CD44", "TIMP1", "LCN2", "S100A10", "CRYAB", "MAOB")
+astro_sub <- AddModuleScore(astro_sub, features = list(intersect(reactive_12, rownames(astro_sub))), name = "Reactive")
+per_donor <- as.data.table(astro_sub@meta.data)[, .(Reactive = mean(Reactive1), n = .N), by = .(donor, Dx = State, subcluster)]
+fwrite(per_donor, file.path(out_dir, "ruzicka_reactive_per_donor_subcluster.csv"))                  # read by AD_comparison.Rmd
+fwrite(unique(as.data.table(ruz@meta.data)[, .(donor, Sex = Gender, Age = as.numeric(Age), PMI, Batch = Cohort)]),
+       file.path(out_dir, "ruzicka_donors.csv"))
+per_donor[n >= 10, .(cliff = cliff(Reactive[Dx == "CON"], Reactive[Dx == "SCZ"]),
+                     p = wilcox.test(Reactive[Dx == "SCZ"], Reactive[Dx == "CON"])$p.value), by = subcluster]   # donors with ≥ 10 nuclei
+
+fig4f <- per_donor[, .(CON = median(Reactive[Dx == "CON"]), SCZ = median(Reactive[Dx == "SCZ"])), by = subcluster]
+pan <- per_donor[, .(score = mean(Reactive)), by = .(donor, Dx)]
+cliff(pan[Dx == "CON", score], pan[Dx == "SCZ", score])                                  # printed on the panel
+wilcox.test(pan[Dx == "SCZ", score], pan[Dx == "CON", score], alternative = "greater")
+fig4f[, subtype := reorder(labels[subcluster], SCZ - CON)]
+ggplot(fig4f, aes(y = subtype)) + geom_segment(aes(x = CON, xend = SCZ, yend = subtype)) +
+  geom_point(aes(x = CON), colour = "darkgreen") + geom_point(aes(x = SCZ), colour = "purple")   # Fig. 4f
+```
+
+## 8. Quality control and markers of the Ruzicka astrocytes (Extended Data Fig. 5a–c, e)
+
+```{r ed5}
+qc <- data.table(astro_sub@meta.data, Embeddings(astro_sub, "umap"), pct_mito = PercentageFeatureSet(astro_sub, pattern = "^MT-", assay = "RNA")[, 1])
+qc[, `:=`(subtype = labels[subcluster], age = cut(as.numeric(Age), c(-Inf, 49, 59, 69, 79, Inf), c("<50", "50-59", "60-69", "70-79", ">=80")))]
+ggplot(melt(qc[, .(donor, Cohort, State, nFeature_RNA, nCount_RNA, pct_mito)], id.vars = c("donor", "Cohort", "State")), aes(donor, value, fill = Cohort)) +
+  geom_boxplot(outlier.shape = NA) + facet_grid(variable ~ State, scales = "free")                                    # Extended Data Fig. 5a
+for (v in c("subtype", "subcluster", "Cohort", "age", "State", "donor"))
+  print(ggplot(qc, aes(umap_1, umap_2, colour = .data[[v]])) + geom_point(size = 0.1))                                # Extended Data Fig. 5b
+ggplot(qc[, .N, by = .(donor, Cohort, State)], aes(reorder(donor, -N), N, fill = Cohort)) + geom_col() + facet_grid(~ State, scales = "free_x")   # Extended Data Fig. 5c
+
+# Extended Data Fig. 5e: anchors plus the top five protein-coding markers per subcluster (one-vs-rest, adjusted P < 0.05), as plotted
+top5 <- as.data.table(markers)[p_val_adj < 0.05 & !grepl("-AS[0-9]|^LINC|orf|^AC[0-9]{6}|^AL[0-9]{6}|^AP[0-9]{6}|\\.[0-9]+$|-DT$", gene)]
+top5[order(cluster, -avg_log2FC), head(gene, 5), by = cluster]
+dot_genes <- c("AQP4", "SLC1A2", "GLUL", "GPC5",                                  # pan-astrocyte
+               "ID3", "SPARCL1", "GJB6", "APOE", "CST3", "FTL", "TUBB2B",          # ILA (A1)
+               "RGS3", "LRRTM4", "CDK18", "HES6", "PIP5K1B",                        # GM_I (A5)
+               "HPSE2", "PDE3B", "DCHS2", "TRPM3", "SGCD",                          # GM_II (A0)
+               "SLC38A1", "GRIA1", "DPP10", "SMAD9", "DCLK1",                       # GM_III (A3)
+               "ADAMTSL3", "L3MBTL4", "TNC", "VCAN", "CD44", "AQP1",                # WM (A2)
+               "CHI3L1", "ZFP36", "EMP1", "GALNT16", "YBX3", "GFAP", "VIM", "OSMR") # Reactive (A4)
+DotPlot(astro_sub, features = dot_genes) + RotatedAxis()                          # Extended Data Fig. 5e
+```
+
+## 9. Ruzicka astrocyte subclusters on the dlPFC sections (Extended Data Fig. 5f, g)
+
+cell2location reference from the Ruzicka nuclei: astrocytes as A0–A5, other cells by the authors' broad labels, ≤ 2,500 nuclei per label, donor as batch.
+(f) Mapped onto the 40,000-spot subsample. (g) Mapped at full density onto 32 sections (the half with the strongest ILA→L1 and WM→WM enrichment),
+shown for section Br8492. GM subclusters are summed (cell2location cannot separate them).
+
+```{r ruzicka-c2l}
+broad <- setNames(as.character(ruz$Celltype), colnames(ruz))
+broad <- case_when(grepl("^Ex", broad) ~ "Neuron_Ex", grepl("^In", broad) ~ "Neuron_Inh", broad == "Oli" ~ "Oligo", broad == "Mic" ~ "Micro-PVM",
+                   broad == "Ast" ~ NA_character_, TRUE ~ broad)
+names(broad) <- colnames(ruz)
+broad[colnames(astro_sub)] <- astro_sub$subcluster                                          # astrocytes outside A0–A5 are dropped
+labelled <- names(broad)[!is.na(broad)]
+set.seed(42)
+reference <- unlist(lapply(split(labelled, broad[labelled]), function(s) if (length(s) <= 2500) s else sample(s, 2500)), use.names = FALSE)
+write_bundle(counts[, reference], data.frame(c2l_label = broad[reference], Donor = ruz$donor[reference], row.names = reference),
+             file.path(c2l_dir, "ruzicka_reference/sc_ref"))
+
+full_sections <- c("Br6496-V13M06-344_A1", "Br5228-V13M06-344_D1", "Br8492-V13M06-343_B1", "Br8325-V13F27-295_B1", "Br1682-V13M06-340_C1",
+  "Br1214-V13M06-344_C1", "Br2470-V13M06-340_D1", "Br2720-V13M06-280_C1", "Br1923-V13F27-336_C1", "Br5472-V12D07-334_B1", "Br1113-V13M06-279_A1",
+  "Br5622-V13F27-293_A1", "Br5400-V13M06-281_A1", "Br1526-V12F14-057_A1", "Br6369-V13M06-344_B1", "Br6032-V13F27-293_D1", "Br6297-V13M06-282_C1",
+  "Br5395-V13M06-281_B1", "Br6432-V12D07-334_D1", "Br8537-V13M06-279_C1", "Br1092-V13F27-295_A1", "Br5599-V13F27-293_B1", "Br6437-V13M06-282_B1",
+  "Br1753-V13F27-296_C1", "Br8433-V13M06-342_C1", "Br6257-V13M06-280_D1", "Br8218-V13F27-336_A1", "Br2627-V13F27-295_C1", "Br5888-V13M06-281_D1",
+  "Br1139-V13F27-296_A1", "Br2421-V13F27-336_D1", "Br5639-V13F27-294_D1")
+full <- colnames(libd)[grepl(paste(full_sections, collapse = "|"), libd$Sample)]
+write_bundle(libd_counts[, full], libd@meta.data[full, c("Sample", "Donor", "Diagnosis", "BANKSY_domain", "domain_layer")],
+             file.path(c2l_dir, "libd_full/visium"))
+```
+
+```{python c2l-ruzicka, eval = FALSE}
+ruzicka_signatures = reference_signatures("c2l/ruzicka_reference/sc_ref")
+map_spots(ruzicka_signatures, "c2l/libd/visium", "c2l/libd/abundance_ruzicka_astro.csv")
+map_spots(ruzicka_signatures, "c2l/libd_full/visium", "c2l/libd_full/abundance_ruzicka_astro.csv")
+```
+
+```{r ed5fg}
+astro_c2l <- fread(file.path(c2l_dir, "libd/abundance_ruzicka_astro.csv"))
+astro_c2l <- astro_c2l[domain_layer %in% layers, .(layer = domain_layer, ILA = A1, GM = A0 + A3 + A5, WM = A2, Reactive = A4)]
+profile <- melt(astro_c2l[, lapply(.SD, mean), by = layer], id.vars = "layer")[, frac := value / sum(value), by = variable]
+ggplot(profile, aes(factor(layer, layers), frac, colour = variable, group = variable)) + geom_line() + geom_point()   # Extended Data Fig. 5f
+
+section <- grep("Br8492-V13M06-343_B1", unique(libd$Sample), value = TRUE)
+rescale_2_98 <- function(v) { q <- quantile(v, c(0.02, 0.98)); pmin(pmax((v - q[1]) / (q[2] - q[1]), 0), 1) }
+section_spots <- fread(file.path(c2l_dir, "libd_full/abundance_ruzicka_astro.csv"))[Sample == section][, total := A0 + A1 + A2 + A3 + A4 + A5]
+section_spots[, `:=`(ILA = rescale_2_98(A1 / total), GM = rescale_2_98((A0 + A3 + A5) / total), WM = rescale_2_98(A2 / total))]   # share of the spot's astrocytes
+section_spots <- cbind(section_spots, libd@meta.data[section_spots$spot_id, c("array_row", "array_col")])
+print(ggplot(libd@meta.data[libd$Sample == section, ], aes(array_col, -array_row, colour = domain_layer)) + geom_point())   # Extended Data Fig. 5g, layers
+for (v in c("ILA", "GM", "WM"))
+  print(ggplot(section_spots, aes(array_col, -array_row, colour = .data[[v]])) + geom_point() +
+        scale_colour_viridis_c(option = "magma", direction = -1))                                                    # Extended Data Fig. 5g
+```

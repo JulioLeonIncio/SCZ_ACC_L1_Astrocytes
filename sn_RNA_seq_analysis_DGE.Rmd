@@ -1,708 +1,296 @@
+---
+title: "snRNA-seq of the anterior cingulate cortex: processing, annotation, composition and SCZ vs CON DGE"
+author: "J. Leon"
+output: html_document
+---
 
-```{r}
+14 donors (7 CON, 7 SCZ). Raw data and the processed object are on Synapse (syn61253365).
+The heavy steps (CellBender, Seurat processing and MAST) were run on a Linux server; the rest on a laptop.
+
+Figures: Fig. 3a–c, 3f; Extended Data Fig. 3.
+
+```{r setup}
 library(Seurat)
-library(dplyr)
-library(ggplot2)
 library(harmony)
-library(scCustomize)
-library(tibble)
-library(patchwork)
-library(cowplot)
-library(SeuratDisk)
-library(viridis)
-```
-
-
-```{r}
-ACC_09z <-LoadH5Seurat ("~/Analysis/Kubo/Visium_Kubo/Old_Visium/Visium/ACC_09z.h5Seurat")
-ACC_16z <-LoadH5Seurat ("~/Analysis/Kubo/Visium_Kubo/Old_Visium/Visium/ACC_16z.h5Seurat")
-ACC_53c <-LoadH5Seurat ("~/Analysis/Kubo/Visium_Kubo/Old_Visium/Visium/ACC_53c.h5Seurat")
-#ACC_57c <-LoadH5Seurat ("~/Analysis/Kubo/Visium_Kubo/Old_Visium/Visium/ACC_57c.h5Seurat")
-
-#merge object no integration
-
-ACC_09z$Donor <- "09z"
-ACC_16z$Donor <- "16z"
-ACC_53c$Donor <- "53c"
-#ACC_57c$Donor <- "57c"
-
-ACC_09z$Diagnosis <- "SCZ"
-ACC_16z$Diagnosis <- "SCZ"
-ACC_53c$Diagnosis <- "CON"
-#ACC_57c$Diagnosis <- "CON"
-
-ACC_09z$Project <- "RIKEN"
-ACC_16z$Project <- "RIKEN"
-ACC_53c$Project <- "RIKEN"
-#ACC_57c$Donor <- "57c"
-
-
-
-
-ACC_17z <- Read10X_h5(filename = "~/Analysis/Kubo/Multiome/117/outs/filtered_feature_bc_matrix.h5")
-ACC_19z <- Read10X_h5(filename = "~/Analysis/Kubo/Multiome/19/outs/filtered_feature_bc_matrix.h5")
-ACC_38z <- Read10X_h5(filename = "~/Analysis/Kubo/Multiome/38/outs/filtered_feature_bc_matrix.h5")
-ACC_42c <- Read10X_h5(filename = "~/Analysis/Kubo/Multiome/42/outs/filtered_feature_bc_matrix.h5")
-ACC_47z <- Read10X_h5(filename = "~/Analysis/Kubo/Multiome/47/outs/filtered_feature_bc_matrix.h5")
-ACC_40c <- Read10X_h5(filename = "~/Analysis/Kubo/Multiome/40/outs/filtered_feature_bc_matrix.h5")
-ACC_43c <- Read10X_h5(filename = "~/Analysis/Kubo/Multiome/43/outs/filtered_feature_bc_matrix.h5")
-ACC_59c <- Read10X_h5(filename = "~/Analysis/Kubo/Multiome/59/outs/filtered_feature_bc_matrix.h5")
-
-
-
-# Create Seurat object dont filter bc later it wont match number of cells in ATACseq
-ACC_17z <-CreateSeuratObject(counts = ACC_17z$`Gene Expression`)
-ACC_19z <-CreateSeuratObject(counts = ACC_19z$`Gene Expression`)
-ACC_38z <-CreateSeuratObject(counts = ACC_38z$`Gene Expression`)
-ACC_42c <-CreateSeuratObject(counts = ACC_42c$`Gene Expression`)
-ACC_47z <-CreateSeuratObject(counts = ACC_47z$`Gene Expression`)
-ACC_40c <-CreateSeuratObject(counts = ACC_40c$`Gene Expression`)
-ACC_43c <-CreateSeuratObject(counts = ACC_43c$`Gene Expression`)
-ACC_59c <-CreateSeuratObject(counts = ACC_59c$`Gene Expression`)
-
-
-ACC_17z$Donor <-"17z"
-ACC_19z$Donor <-"19z"
-ACC_38z$Donor <-"38z"
-ACC_47z$Donor <-"47z"
-ACC_42c$Donor <-"42c"
-ACC_40c$Donor <-"40c"
-ACC_43c$Donor <-"43c"
-ACC_59c$Donor <-"59c"
-
-
-ACC_17z$Project <-"Multiome"
-ACC_19z$Project <-"Multiome"
-ACC_38z$Project <-"Multiome"
-ACC_47z$Project <-"Multiome"
-ACC_42c$Project <-"Multiome"
-ACC_40c$Project <-"Multiome"
-ACC_43c$Project <-"Multiome"
-ACC_59c$Project <-"Multiome"
-
-
-
-ACC_17z$Diagnosis <-"SCZ"
-ACC_19z$Diagnosis <-"SCZ"
-ACC_38z$Diagnosis <-"SCZ"
-ACC_47z$Diagnosis <-"SCZ"
-ACC_42c$Diagnosis <-"CON"
-ACC_40c$Diagnosis <-"CON"
-ACC_43c$Diagnosis <-"CON"
-ACC_59c$Diagnosis <-"CON"
-
-
-SObjects <- ls(pattern = "?_")
-
-# Create an empty list
-ifnb.list <- list()
-
-# Iterate over each data frame name
-for (df_name in SObjects) {
-  # Get the full data frame name
-  full_df_name <- get(df_name)
-  
-  # SCZd the data frame to the list
-  ifnb.list[[df_name]] <- full_df_name
-}
-
-  
-  
- #Loop over each Seurat object in the list
-for (i in 1:length(ifnb.list)) {
-  seurat_obj <- ifnb.list[[i]]
-  
-  # Get the name of the Seurat object
-  obj_name <- names(ifnb.list)[i]
-  
-  # Perform the operations on the Seurat object
-  seurat_obj <- PercentageFeatureSet(seurat_obj, "^MT-", col.name = "percent_mito")
-  Idents(seurat_obj) <- seurat_obj$Donor
-  
-  # Assign the modified Seurat object back to the list
-  ifnb.list[[i]] <- seurat_obj
-  
-  VlnPlot(seurat_obj, features = c("nCount_RNA", "nFeature_RNA", "percent_mito"), pt.size = 0.1, ncol = 1) + NoLegend()
-  ggsave(paste0(obj_name, "_Violin_features.png"), width = 8, height = 12)
-}
-
-
-library (scDblFinder)
-
-for (i in 1:length(ifnb.list)) {
-  seurat_obj <- ifnb.list[[i]]
-  
-  # Get the name of the Seurat object
-  obj_name <- names(ifnb.list)[i]
-
-seurat_obj.sce <- as.SingleCellExperiment(seurat_obj)
-seurat_obj.sce <- scDblFinder(seurat_obj.sce)
-seurat_obj$scDblFinder.class <- seurat_obj.sce@colData$scDblFinder.class
-rm(seurat_obj.sce)
-
-ifnb.list[[i]] <- seurat_obj
-
-f<- table(seurat_obj$scDblFinder.class, seurat_obj$Donor) 
-prop_aging_clusters <- as.data.frame(f) 
-
-colnames(prop_aging_clusters) <- c("scDBlFinder", "Donor", "cell_number")
-f1 <-ggplot(prop_aging_clusters, aes(fill=Donor, y=cell_number , x= scDBlFinder)) + 
-  geom_bar(position="dodge", stat="identity") +
-  scale_fill_viridis(discrete = T)+
-  ggtitle("") + 
-  xlab("")+ theme_bw()
-f1 
-ggsave(paste0(obj_name, "_doublets.png"), width = 4, height = 3)
-
-seurat_obj_sgl <- subset(seurat_obj, subset = scDblFinder.class == 'singlet')
-
-VlnPlot(seurat_obj_sgl, features = c("nCount_RNA", "nFeature_RNA", "percent_mito"), pt.size = 0.1, ncol = 1) + NoLegend()
-  ggsave(paste0(obj_name, "_Violin_features_sgl.png"), width = 8, height = 12)
-
-seurat_obj_sgl_fil <- seurat_obj_sgl[, seurat_obj_sgl$nFeature_RNA > 350 &
-                               seurat_obj_sgl$nFeature_RNA < 5000 &
-                               seurat_obj_sgl$percent_mito < 15]
-  
-  # Assign the filtered Seurat object back to the list
-  ifnb.list[[i]] <- seurat_obj_sgl_fil
-  
-  VlnPlot(seurat_obj_sgl_fil, features = c("nCount_RNA", "nFeature_RNA", "percent_mito"), pt.size = 0.1, ncol = 1) + NoLegend()
-  ggsave(paste0(obj_name, "_fil_Violin_featuresfil.png"), width = 8, height = 12)
-
-}
-
-  VlnPlot(SCZ_combined_multiRNA_sgl_fil, features = c("nCount_RNA", "nFeature_RNA", "percent_mito"), pt.size = 0.1, ncol = 1) + NoLegend()
-
-
-processed_seurat_list <- lapply(ifnb.list, SCTransform,assay = "RNA", vst.flavor = "v2")
-
-brain.features <- SelectIntegrationFeatures(object.list = processed_seurat_list, nfeatures = 3000)
-
- SCZ_combined_multiRNA_sgl_fil <- Merge_Seurat_List(processed_seurat_list,
-  merge.data = TRUE,
-  add.cell.ids = SObjects)
- VariableFeatures(SCZ_combined_multiRNA_sgl_fil) <- brain.features
- 
- 
- SCZ_combined_multiRNA_sgl_fil@meta.data$Donor <- as.factor(SCZ_combined_multiRNA_sgl_fil@meta.data$Donor)
- levels(SCZ_combined_multiRNA_sgl_fil@meta.data$Donor)
-
-
-
- 
- SCZ_combined_multiRNA_sgl_fil <-SCZ_combined_multiRNA_sgl_fil%>%  RunPCA(assay ="SCT", verbose = FALSE) %>% FindNeighbors(reduction = "pca", dims = 1:30)%>% FindClusters (resolution=0.3) %>% RunUMAP (dims = 1:30 )
-
-
-DimPlot(SCZ_combined_multiRNA_sgl_fil, reduction = "umap", label = TRUE, group.by = "seurat_clusters", label.size = 0) 
-ggsave("UMAP_SCZ_combined_multiRNA_sgl_fil_filteredfinal.png", width =6 , height = 4)
-
-
-DimPlot(SCZ_combined_multiRNA_sgl_fil, reduction = "umap", label = TRUE, group.by = "Donor_ID")
-ggsave("UMAP_SCZ_combined_multiRNA_sgl_fil_gropubyDonorfinal.png", width =6 , height = 4)
-
-DimPlot(SCZ_combined_multiRNA_sgl_fil, reduction = "umap", label = TRUE, group.by = "Donor_ID", split.by = "Diagnosis" )
-ggsave("UMAP_SCZ_combined_multiRNA_sgl_fil_gropubyDonor.splitbyDiagnosisfinal.png", width =8 , height = 4)
-
-
-#harmony integration
-
-DefaultAssay(SCZ_combined_multiRNA_sgl_fil) <- "SCT"
-
-SCZ_combined_multiRNA_sgl_fil <- harmony::RunHarmony(SCZ_combined_multiRNA_sgl_fil, group.by.vars = c("Project", "Donor"), assay.use = "SCT" ,reduction = "pca",dims.use = 1:30)
-SCZ_combined_multiRNA_sgl_fil <- SCZ_combined_multiRNA_sgl_fil %>% RunUMAP(reduction = "harmony", dims = 1:30 ) %>% 
-  FindNeighbors(reduction = "harmony", dims = 1:30) %>% 
-  FindClusters(resolution = 0.8) %>% 
-  identity()
-
-
-#library(humancortexref.SeuratData)
+library(stringr)
+library(purrr)
+library(scDblFinder)
+library(future)
 library(Azimuth)
+library(MAST)
+library(limma)
+library(edgeR)
+library(data.table)
+library(dplyr)              # loaded last so count(), filter() etc. are dplyr's
+library(tidyr)
 
-SCZ_combined_multiRNA_sgl_fil <- RunAzimuth(SCZ_combined_multiRNA_sgl_fil, reference = "humancortexref", assay = "RNA")
-
-Idents(SCZ_combined_multiRNA_sgl_fil) <- SCZ_combined_multiRNA_sgl_fil$predicted.subclass
-
-
-
-SCZ_combined_multiRNA_sgl_fil <- RenameIdents(object = SCZ_combined_multiRNA_sgl_fil, "L5 ET" = "Neuron_Ex", "Pvalb" = "Neuron_Inh", "Vip" = "Neuron_Inh", "Lamp5" = "Neuron_Inh", "Sncg"= "Neuron_Inh", "VLMC" ="Pericytes", "L2/3 IT" = "Neuron_Ex", "L5 IT" = "Neuron_Ex", "L5/6 NP"= "Neuron_Ex", "L6 CT"= "Neuron_Ex", "L6 IT" = "Neuron_Ex", "L6 IT Car3" = "Neuron_Ex", "Sst" = "Neuron_Inh", "L6b" = "Neuron_Ex", "Sst Chodl" = "Neuron_Inh")
-
-SCZ_combined_multiRNA_sgl_fil$new_annotation <- Idents(SCZ_combined_multiRNA_sgl_fil)
-
-
-
+data_dir <- "sn_RNA_seq"                        # CellBender output and donor table
+out_dir  <- "results/snRNAseq"
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
 ```
 
+## 1. Read the CellBender output and add donor information
 
-```{r}
-#for paper figure
+Ambient RNA was removed with CellBender 0.3.2 (`remove-background`) from the Cell Ranger output of each library.
 
-ph1<-DimPlot_scCustom(seurat_object = SCZ_combined_multiRNA_sgl_fil, group.by = c("Project"), colors_use = DiscretePalette_scCustomize(num_colors = 40, palette = "ditto_seq"))+ theme(text = element_text(size= 20), legend.text = element_text(size= 20))+labs(title = "Project")
-ph2<-DimPlot_scCustom(seurat_object = SCZ_combined_multiRNA_sgl_fil, group.by = "Donor")+ labs(title = "")+  theme(text = element_text(size= 20), legend.text = element_text(size= 12))+labs(title = "Donors")
-ph3<-DimPlot_scCustom(seurat_object = SCZ_combined_multiRNA_sgl_fil, group.by = "Diagnosis", colors_use = JCO_Four())+ labs(title = "")+ theme(text = element_text(size= 20), legend.text = element_text(size= 20))+labs(title = "Diagnosis")&NoAxes()
-ph4<-DimPlot_scCustom(seurat_object = SCZ_combined_multiRNA_sgl_fil, group.by = "new_annotation", colors_use  = c("#374e55","#df8f44" , "#00a1d5" ,"#b24745", "#79af97", "#669900", "#b3b3ff", "#336699"))+ theme(text = element_text(size= 20), legend.text = element_text(size= 20))+labs(title = "Cell Type")&NoAxes()
+```{r read}
+files <- c(
+  ACC_09z = "TFHS000225", ACC_53c = "TFHS000227", ACC_17z = "TFHS000970", ACC_38z = "TFHS000971",
+  ACC_40c = "TFHS000972", ACC_42c = "TFHS000973", ACC_19z = "TFHS000974", ACC_43c = "TFHS000975",
+  ACC_59c = "TFHS000977", ACC_47z = "TFHS000976", ACC_65c = "TFHS001105", ACC_66c = "TFHS001106",
+  ACC_27z = "TFHS001107", ACC_41z = "TFHS001108")
+files <- setNames(file.path(data_dir, "CellBender_results", paste0(files, "_cellbender_filtered.h5")), names(files))
 
-ph5<-DimPlot_scCustom(seurat_object = SCZ_combined_multiRNA_sgl_fil, group.by = "seurat_clusters")+ theme(text = element_text(size= 20), legend.text = element_text(size= 20))+labs(title = "Cell Type")
+male_ids  <- c("ACC_17z", "ACC_19z", "ACC_47z", "ACC_27z", "ACC_42c", "ACC_43c", "ACC_59c")
+scz_ids   <- c("ACC_17z", "ACC_19z", "ACC_38z", "ACC_47z", "ACC_09z", "ACC_41z", "ACC_27z")
+batch_map <- c(ACC_65c = "Batch_3", ACC_66c = "Batch_3", ACC_27z = "Batch_3", ACC_41z = "Batch_3",
+               ACC_09z = "Batch_1", ACC_53c = "Batch_1")           # all others: Batch_2
 
+read_donor <- function(h5_file, sample_id) {
+  # CellBender files that Read10X_h5 cannot open were repacked once with:  ptrepack --complevel 5 in.h5:/matrix out.h5:/matrix
+  counts <- Read10X_h5(h5_file, use.names = TRUE)
+  obj <- CreateSeuratObject(counts = counts, project = sample_id)
+  obj <- RenameCells(obj, new.names = paste(sample_id, colnames(obj), sep = "_"))
 
+  obj$Donor     <- str_remove(sample_id, "^ACC_")
+  obj$Sex       <- factor(if (sample_id %in% male_ids) "M" else "F", levels = c("M", "F"))
+  obj$Diagnosis <- factor(if (sample_id %in% scz_ids) "SCZ" else "CON", levels = c("CON", "SCZ"))
+  batch         <- unname(batch_map[sample_id])
+  obj$Batch     <- factor(ifelse(is.na(batch), "Batch_2", batch), levels = c("Batch_1", "Batch_2", "Batch_3"))
+  obj
+}
 
-ph2|ph3|ph4
-ggsave("combined_harmony.eps", width = 12, height = 3.5)
-ggsave("combined_harmony.png", width = 12, height = 3.5)
-
-ph3/ph4
-ggsave("combined_harmony_paper.eps", width = 5.5, height = 8)
-ggsave("combined_harmony_paper.png", width = 5.5, height = 8)
-
-
-#saveRDS(object = SCZ_combined_multiRNA_sgl_fil, "SCZ_combined_multiRNA_sgl_fil.rds" )
-
-ph1|ph2|ph3|ph4|ph5
-
-DefaultAssay(SCZ_combined_multiRNA_sgl_fil ) <- "SCT"
-
-
-
-ggsave("combined_harmony.eps", width = 18, height = 3.5)
-ggsave("combined_harmony.png", width = 18, height = 3.5)
-
-
+seu_list <- imap(files, ~ read_donor(.x, .y))
 ```
 
-```{r}
+## 2. Quality control and doublet removal, per donor
 
-#Fig for the paper
-#re-name the project 3'and 5'
+Nuclei were kept with 350–6,500 detected genes and < 10 % mitochondrial reads; doublets were removed with scDblFinder.
 
-Idents(SCZ_combined_multiRNA_sgl_fil) <- SCZ_combined_multiRNA_sgl_fil$Project
+```{r qc}
+for (i in seq_along(seu_list)) {
+  obj <- seu_list[[i]]
+  counts <- GetAssayData(obj, slot = "counts")
+  mito   <- colSums(counts[grep("^MT-", rownames(obj)), , drop = FALSE])
+  total  <- colSums(counts)
+  obj$percent_mito <- ifelse(total > 0, mito / total * 100, 0)
 
-SCZ_combined_multiRNA_sgl_fil <- RenameIdents(object = SCZ_combined_multiRNA_sgl_fil, "RIKEN" = "5'sn-RNAseq", "Multiome" = "3'sn-RNAseq" )
+  obj <- subset(obj, subset = nFeature_RNA > 350 & nFeature_RNA < 6500 & percent_mito < 10)
 
-SCZ_combined_multiRNA_sgl_fil$Project <- Idents(SCZ_combined_multiRNA_sgl_fil)
-
-SCZ_combined_multiRNA_sgl_fil <- RenameIdents(object = SCZ_combined_multiRNA_sgl_fil, "5'sn-RNAseq" = "5'assay", "3'sn-RNAseq"= "3'assay" )
-
-SCZ_combined_multiRNA_sgl_fil$Project <- Idents(SCZ_combined_multiRNA_sgl_fil)
-
-
-ph1<-DimPlot_scCustom(seurat_object = SCZ_combined_multiRNA_sgl_fil, group.by = c("Project"), colors_use = DiscretePalette_scCustomize(num_colors = 40, palette = "ditto_seq"))+ theme(text = element_text(size= 20), legend.text = element_text(size= 20))+labs(title = "Project")
-ph2<-DimPlot_scCustom(seurat_object = SCZ_combined_multiRNA_sgl_fil, group.by = "Donor")+ labs(title = "")+  theme(text = element_text(size= 20), legend.text = element_text(size= 12))+labs(title = "Donors")
-ph3<-DimPlot_scCustom(seurat_object = SCZ_combined_multiRNA_sgl_fil, group.by = "Diagnosis", colors_use = JCO_Four())+ labs(title = "")+ theme(text = element_text(size= 20), legend.text = element_text(size= 20))+labs(title = "Diagnosis")
-ph4<-DimPlot_scCustom(seurat_object = SCZ_combined_multiRNA_sgl_fil, group.by = "new_annotation", colors_use  = c("#374e55","#df8f44" , "#00a1d5" ,"#b24745", "#79af97", "#669900", "#b3b3ff", "#336699"))+ theme(text = element_text(size= 20), legend.text = element_text(size= 20))+labs(title = "Cell Type")
-
-
-ph1|ph2|ph3|ph4
-
-
-ggsave("combined_harmony_fig1.eps", width = 16, height = 3.5, units = "in", dpi = 450)
-ggsave("combined_harmony_fig1.png", width = 16, height = 3.5, units = "in", dpi = 450)
-
-ph2<-DimPlot_scCustom(seurat_object = SCZ_combined_multiRNA_sgl_fil, group.by = "Donor")+ labs(title = "")+  theme(text = element_text(size= 20), legend.text = element_text(size= 12))+labs(title = "Donors")&NoAxes()
-ph3<-DimPlot_scCustom(seurat_object = SCZ_combined_multiRNA_sgl_fil, group.by = "Diagnosis", colors_use = JCO_Four())+ labs(title = "")+ theme(text = element_text(size= 20), legend.text = element_text(size= 20))+labs(title = "Diagnosis")&NoAxes()
-ph4<-DimPlot_scCustom(seurat_object = SCZ_combined_multiRNA_sgl_fil, group.by = "new_annotation", colors_use  = c("#374e55","#df8f44" , "#00a1d5" ,"#b24745", "#79af97", "#669900", "#b3b3ff", "#336699"))+ theme(text = element_text(size= 20), legend.text = element_text(size= 20))+labs(title = "Cell Type")&NoAxes()
-
-ph3|ph2|ph4
-
-ggsave("combined_harmony_fig1_3pannels.eps", width = 10, height = 3, units = "in", dpi = 450)
-ggsave("combined_harmony_fig1_3pannels.png", width = 10, height = 3, units = "in", dpi = 450)
-
+  sce <- scDblFinder(as.SingleCellExperiment(obj))
+  obj$scDblFinder.class <- sce$scDblFinder.class
+  seu_list[[i]] <- subset(obj, subset = scDblFinder.class == "singlet")
+}
 ```
 
+## 3. SCTransform and Azimuth annotation
 
-```{r}
-SCZ_combined_multiRNA_sgl_fil <- PrepSCTFindMarkers(SCZ_combined_multiRNA_sgl_fil)
+```{r sct}
+options(future.globals.maxSize = 4 * 1024^3)
 
+seu_list <- lapply(seu_list, SCTransform, assay = "RNA", vst.flavor = "v2")
 
-SCZ_Cell_type_markers <- FindAllMarkers(SCZ_combined_multiRNA_sgl_fil, only.pos = TRUE, min.pct = 0.1)
+# 3,000 integration features, without mitochondrial and ribosomal genes
+features <- SelectIntegrationFeatures(object.list = seu_list, nfeatures = 5000)
+features <- head(features[!grepl("^(MT-|RPL|RPS|MRPL|MRPS)", features, ignore.case = TRUE)], 3000)
 
-write.csv(SCZ_Cell_type_markers, "SCZ_Cell_type_markers.csv")
-
-SCZ_combined_multiRNA_sgl_fil
-
-md <- SCZ_combined_multiRNA_sgl_fil@meta.data %>% as.data.table
-
-A<-md[, .N, by = c("new_annotation")]
-
-sum(A$N)
-
+# Azimuth label transfer from the human cortex reference
+seu_list <- lapply(seu_list, function(obj) {
+  obj <- RunAzimuth(obj, reference = "humancortexref", assay = "RNA")
+  Idents(obj) <- obj$predicted.subclass
+  obj <- RenameIdents(obj,
+    "L2/3 IT" = "Neuron_Ex", "L5 IT" = "Neuron_Ex", "L5 ET" = "Neuron_Ex", "L5/6 NP" = "Neuron_Ex",
+    "L6 CT" = "Neuron_Ex", "L6 IT" = "Neuron_Ex", "L6 IT Car3" = "Neuron_Ex", "L6b" = "Neuron_Ex",
+    "Pvalb" = "Neuron_Inh", "Sst" = "Neuron_Inh", "Sst Chodl" = "Neuron_Inh", "Vip" = "Neuron_Inh",
+    "Lamp5" = "Neuron_Inh", "Sncg" = "Neuron_Inh", "VLMC" = "Pericytes")
+  obj$new_annotation <- Idents(obj)
+  obj
+})
 ```
 
-
-
-
-
-```{r}
-#DGE by subclusters:
-
-Idents(SCZ_combined_multiRNA_sgl_fil) <- SCZ_combined_multiRNA_sgl_fil$new_annotation
-
-SCZ_combined_multiRNA_sgl_fil<-PrepSCTFindMarkers(SCZ_combined_multiRNA_sgl_fil)
-
-SCZ_combined_multiRNA_sgl_fil_N_EX<-subset(SCZ_combined_multiRNA_sgl_fil, idents = "Neuron_Ex")
-Idents(SCZ_combined_multiRNA_sgl_fil_N_EX) <- SCZ_combined_multiRNA_sgl_fil_N_EX$Diagnosis
-SCZ_combined_multiRNA_sgl_fil_N_EX <-PrepSCTFindMarkers(SCZ_combined_multiRNA_sgl_fil_N_EX)
-DGE <-SCZ_combined_multiRNA_sgl_fil_N_EX
-mito.index <- grep(pattern = "^MT-", x = rownames(SCZ_combined_multiRNA_sgl_fil_N_EX@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- SCZ_combined_multiRNA_sgl_fil_N_EX@assays$SCT@data[-mito.index, ]
-MTR.index <- grep(pattern = "^MTR", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-MTR.index, ]
-RP.index <- grep(pattern = "^RP", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-RP.index, ]
-
- 
-DEG_10x.big_fil_N_EX<- FindMarkers(DGE, ident.1 = "SCZ",
-                                ident.2 = "CON", test.use = "LR", latent.vars = c("Project", "nCount_RNA"),  assay ="SCT",logfc.threshold = 0,min.pct = 0.1, recorrect_umi=FALSE)
-DEG_10x.big_fil_N_EX<- as.data.frame(DEG_10x.big_fil_N_EX)
-DEG_10x.big_fil_N_EX<- DEG_10x.big_fil_N_EX%>%rownames_to_column(var = "Genes")
-
-DEG_10x.big_fil_N_EX$color <- "NS or FC < 0.26"
-DEG_10x.big_fil_N_EX$color[DEG_10x.big_fil_N_EX$p_val < 0.05] <- "P < 0.05"
-DEG_10x.big_fil_N_EX$color[DEG_10x.big_fil_N_EX$p_val_SCZj < 0.05] <- "FDR < 0.05"
-DEG_10x.big_fil_N_EX$color[abs(DEG_10x.big_fil_N_EX$avg_log2FC) < 0.26] <- "NS or FC < 0.26"
-DEG_10x.big_fil_N_EX$color <- factor(DEG_10x.big_fil_N_EX$color,
-                        levels = c("NS or FC < 0.26", "P < 0.05",
-                                   "FDR < 0.05"))
-
-# Generate volcano plot with ggplot2
-p <- ggplot(DEG_10x.big_fil_N_EX, aes(x = avg_log2FC, y = -log10(p_val), color = color)) +
-  geom_point( size = 2, stroke = 0.2) +
-  scale_color_manual(values = c(`FDR < 0.05` = "#99b3e6",
-                                  `P < 0.05` = "#99b3e6",
-                                  `NS or FC < 0.26` = "gray")) +
-  labs(title = "N_Ex SCZ vs CON",
-       x = expression("log"[2]*" Fold Change"), # update x-axis label
-       y = element_blank()) +
-  theme_bw(base_size = 14) +
-  theme(plot.title = element_text(size = rel(1.4), hjust = 0.5),
-        axis.title = element_text(size = rel(1.2),
-                                  face = "bold"),
-        axis.text = element_text(size = rel(1)),plot.margin = unit(c(1, 1, 1, 1), "lines")) + # SCZd margin expansion
-  expand_limits(x = c(min(DEG_10x.big_fil_N_EX$avg_log2FC-1), max(DEG_10x.big_fil_N_EX$avg_log2FC)+1, y = c(0, min(-log(DEG_10x.big_fil_N_EX$p_val)))))
-
-
-top_genes<-DEG_10x.big_fil_N_EX%>%slice_max(abs(avg_log2FC), n=80)
-
-V_EXN<-p + geom_text(data = top_genes, aes(label = Genes), size = 5, color = "black", check_overlap = TRUE) +
-  geom_vline(xintercept = c(0.26, -0.26), lty = "dashed") +
-    geom_hline(yintercept = -log10(0.05), lty = "dashed")+
-  guides(color = guide_legend(override.aes = list(stroke = 1))) +
-    theme(legend.position = "none")
-
-
-ggsave("Neuron_N_EX_volcano_SCZvsCON_LR_SCT.png", width = 7.5, height = 5)
-ggsave("Neuron_N_EX_volcano_SCZvsCON_LR_SCT.eps", width = 7.5, height = 5)
-
-
-
-
-Idents(SCZ_combined_multiRNA_sgl_fil) <- SCZ_combined_multiRNA_sgl_fil$new_annotation
-
-SCZ_combined_multiRNA_sgl_fil_N_IN<-subset(SCZ_combined_multiRNA_sgl_fil, idents = "Neuron_Inh")
-Idents(SCZ_combined_multiRNA_sgl_fil_N_IN) <- SCZ_combined_multiRNA_sgl_fil_N_IN$Diagnosis
-SCZ_combined_multiRNA_sgl_fil_N_IN <-PrepSCTFindMarkers(SCZ_combined_multiRNA_sgl_fil_N_IN)
-DGE <-SCZ_combined_multiRNA_sgl_fil_N_IN
-mito.index <- grep(pattern = "^MT-", x = rownames(SCZ_combined_multiRNA_sgl_fil_N_IN@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- SCZ_combined_multiRNA_sgl_fil_N_IN@assays$SCT@data[-mito.index, ]
-MTR.index <- grep(pattern = "^MTR", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-MTR.index, ]
-RP.index <- grep(pattern = "^RP", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-RP.index, ]
-
-
-DEG_10x.big_fil_N_IN<- FindMarkers(DGE, ident.1 = "SCZ",
-                                ident.2 = "CON", test.use = "LR", latent.vars = c("Project", "nCount_RNA"),  assay ="SCT",logfc.threshold = 0,min.pct = 0.1)
-DEG_10x.big_fil_N_IN<- as.data.frame(DEG_10x.big_fil_N_IN)
-DEG_10x.big_fil_N_IN<- DEG_10x.big_fil_N_IN%>%rownames_to_column(var = "Genes")
-
-DEG_10x.big_fil_N_IN$color <- "NS or FC < 0.26"
-DEG_10x.big_fil_N_IN$color[DEG_10x.big_fil_N_IN$p_val < 0.05] <- "P < 0.05"
-DEG_10x.big_fil_N_IN$color[DEG_10x.big_fil_N_IN$p_val_SCZj < 0.05] <- "FDR < 0.05"
-DEG_10x.big_fil_N_IN$color[abs(DEG_10x.big_fil_N_IN$avg_log2FC) < 0.26] <- "NS or FC < 0.26"
-DEG_10x.big_fil_N_IN$color <- factor(DEG_10x.big_fil_N_IN$color,
-                        levels = c("NS or FC < 0.26", "P < 0.05",
-                                   "FDR < 0.05"))
-
-# Generate volcano plot with ggplot2
-p <- ggplot(DEG_10x.big_fil_N_IN, aes(x = avg_log2FC, y = -log10(p_val), color = color)) +
-  geom_point( size = 2, stroke = 0.2) +
-  scale_color_manual(values = c(`FDR < 0.05` = "#99b3e6",
-                                  `P < 0.05` = "#99b3e6",
-                                  `NS or FC < 0.26` = "gray")) +
-  labs(title = "N_Inh SCZ vs CON",
-       x = expression("log"[2]*" Fold Change"), # update x-axis label
-       y = element_blank()) +
-  theme_bw(base_size = 14) +
-  theme(plot.title = element_text(size = rel(1.4), hjust = 0.5),
-        axis.title = element_text(size = rel(1.2),
-                                  face = "bold"),
-        axis.text = element_text(size = rel(1)),plot.margin = unit(c(1, 1, 1, 1), "lines")) + # SCZd margin expansion
-  expand_limits(x = c(min(DEG_10x.big_fil_N_IN$avg_log2FC-1), max(DEG_10x.big_fil_N_IN$avg_log2FC)+1, y = c(0, min(-log(DEG_10x.big_fil_N_IN$p_val)))))
-
-# SCZd gene labels for top significant genes
-top_genes<-DEG_10x.big_fil_N_IN%>%slice_max(abs(avg_log2FC), n=80)
-
-V_IN<-p + geom_text(data = top_genes, aes(label = Genes), size = 5, color = "black", check_overlap = TRUE) +
-  geom_vline(xintercept = c(0.26, -0.26), lty = "dashed") +
-    geom_hline(yintercept = -log10(0.05), lty = "dashed")+
-  guides(color = guide_legend(override.aes = list(stroke = 1))) +
-    theme(legend.position = "none")
-
-
-ggsave("Neuron_N_IN_volcano_SCZvsCON_LR_SCT.png", width = 7.5, height = 5)
-ggsave("Neuron_N_IN_volcano_SCZvsCON_LR_SCT.eps", width = 7.5, height = 5)
-
-
-
-
-
-Idents(SCZ_combined_multiRNA_sgl_fil) <- SCZ_combined_multiRNA_sgl_fil$new_annotation
-
-SCZ_combined_multiRNA_sgl_fil_Astro<-subset(SCZ_combined_multiRNA_sgl_fil, idents = "Astro")
-Idents(SCZ_combined_multiRNA_sgl_fil_Astro) <- SCZ_combined_multiRNA_sgl_fil_Astro$Diagnosis
-SCZ_combined_multiRNA_sgl_fil_Astro <- PrepSCTFindMarkers(SCZ_combined_multiRNA_sgl_fil_Astro)
-
-DGE <-SCZ_combined_multiRNA_sgl_fil_Astro
-mito.index <- grep(pattern = "^MT-", x = rownames(SCZ_combined_multiRNA_sgl_fil_Astro@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- SCZ_combined_multiRNA_sgl_fil_Astro@assays$SCT@data[-mito.index, ]
-MTR.index <- grep(pattern = "^MTR", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-MTR.index, ]
-RP.index <- grep(pattern = "^RP", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-RP.index, ]
-
- 
-DEG_10x.big_fil_Astro<- FindMarkers(DGE, ident.1 = "SCZ",
-                                ident.2 = "CON", test.use = "LR", latent.vars = c("Project", "nCount_RNA"),  assay ="SCT",logfc.threshold = 0,min.pct = 0.1)
-DEG_10x.big_fil_Astro<- as.data.frame(DEG_10x.big_fil_Astro)
-DEG_10x.big_fil_Astro<- DEG_10x.big_fil_Astro%>%rownames_to_column(var = "Genes")
-
-DEG_10x.big_fil_Astro$color <- "NS or FC < 0.26"
-DEG_10x.big_fil_Astro$color[DEG_10x.big_fil_Astro$p_val < 0.05] <- "P < 0.05"
-DEG_10x.big_fil_Astro$color[DEG_10x.big_fil_Astro$p_val_SCZj < 0.05] <- "FDR < 0.05"
-DEG_10x.big_fil_Astro$color[abs(DEG_10x.big_fil_Astro$avg_log2FC) < 0.26] <- "NS or FC < 0.26"
-DEG_10x.big_fil_Astro$color <- factor(DEG_10x.big_fil_Astro$color,
-                        levels = c("NS or FC < 0.26", "P < 0.05",
-                                   "FDR < 0.05"))
-
-# Generate volcano plot with ggplot2
-p <- ggplot(DEG_10x.big_fil_Astro, aes(x = avg_log2FC, y = -log10(p_val), color = color)) +
-  geom_point( size = 2, stroke = 0.2) +
-  scale_color_manual(values = c(`FDR < 0.05` = "#99b3e6",
-                                  `P < 0.05` = "#99b3e6",
-                                  `NS or FC < 0.26` = "gray")) +
-  labs(title = "Astro SCZ vs CON",
-       x = element_blank(), # update x-axis label
-       y = expression("-log"[10]*" p-value")) +
-  theme_bw(base_size = 14) +
-  theme(plot.title = element_text(size = rel(1.4), hjust = 0.5),
-        axis.title = element_text(size = rel(1.2),
-                                  face = "bold"),
-        axis.text = element_text(size = rel(1)),plot.margin = unit(c(1, 1, 1, 1), "lines")) + # SCZd margin expansion
-  expand_limits(x = c(min(DEG_10x.big_fil_Astro$avg_log2FC-1.5), max(DEG_10x.big_fil_Astro$avg_log2FC)+1.5, y = c(0, min(-log(DEG_10x.big_fil_Astro$p_val)))))
-
-# SCZd gene labels for top significant genes
-
-top_genes<-DEG_10x.big_fil_Astro%>%slice_max(abs(avg_log2FC), n=80)
-top_genes
-
-
-V_AS<-p + geom_text(data = top_genes, aes(label = Genes), size = 5, color = "black", check_overlap = TRUE) +
-  geom_vline(xintercept = c(0.26, -0.26), lty = "dashed") +
-    geom_hline(yintercept = -log10(0.05), lty = "dashed")+
-  guides(color = guide_legend(override.aes = list(stroke = 1))) +
-    theme(legend.position = "none")
-
-
-ggsave("Neuron_Astro_volcano_SCZvsCON_LR_SCT.png", width = 7.5, height = 5)
-ggsave("Neuron_Astro_volcano_SCZvsCON_LR_SCT.eps", width = 7.5, height = 5)
-
-
-
-Idents(SCZ_combined_multiRNA_sgl_fil) <- SCZ_combined_multiRNA_sgl_fil$new_annotation
-
-SCZ_combined_multiRNA_sgl_fil_Oligo<-subset(SCZ_combined_multiRNA_sgl_fil, idents = "Oligo")
-Idents(SCZ_combined_multiRNA_sgl_fil_Oligo) <- SCZ_combined_multiRNA_sgl_fil_Oligo$Diagnosis
-
-SCZ_combined_multiRNA_sgl_fil_Oligo <-PrepSCTFindMarkers(SCZ_combined_multiRNA_sgl_fil_Oligo)
-
-DGE <-SCZ_combined_multiRNA_sgl_fil_Oligo
-mito.index <- grep(pattern = "^MT-", x = rownames(SCZ_combined_multiRNA_sgl_fil_Oligo@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- SCZ_combined_multiRNA_sgl_fil_Oligo@assays$SCT@data[-mito.index, ]
-MTR.index <- grep(pattern = "^MTR", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-MTR.index, ]
-RP.index <- grep(pattern = "^RP", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-RP.index, ]
-
-
-DEG_10x.big_fil_Oligo<- FindMarkers(DGE, ident.1 = "SCZ",
-                                ident.2 = "CON", test.use = "LR", latent.vars = c("Project", "nCount_RNA"),  assay ="SCT",logfc.threshold = 0,min.pct = 0.1,recorrect_umi=FALSE)
-DEG_10x.big_fil_Oligo<- as.data.frame(DEG_10x.big_fil_Oligo)
-DEG_10x.big_fil_Oligo<- DEG_10x.big_fil_Oligo%>%rownames_to_column(var = "Genes")
-
-DEG_10x.big_fil_Oligo$color <- "NS or FC < 0.26"
-DEG_10x.big_fil_Oligo$color[DEG_10x.big_fil_Oligo$p_val < 0.05] <- "P < 0.05"
-DEG_10x.big_fil_Oligo$color[DEG_10x.big_fil_Oligo$p_val_SCZj < 0.05] <- "FDR < 0.05"
-DEG_10x.big_fil_Oligo$color[abs(DEG_10x.big_fil_Oligo$avg_log2FC) < 0.26] <- "NS or FC < 0.26"
-DEG_10x.big_fil_Oligo$color <- factor(DEG_10x.big_fil_Oligo$color,
-                        levels = c("NS or FC < 0.26", "P < 0.05",
-                                   "FDR < 0.05"))
-
-#special case because it has infinite values
-
-max_y <- with(DEG_10x.big_fil_Oligo, max(-log10(p_val[p_val > 0])))
-cap_value <- max_y * 1.1  # This will be the maximum value of the y-axis
-
-# Replace infinite values with the cap_value
-DEG_10x.big_fil_Oligo$adjusted_p_val <- with(DEG_10x.big_fil_Oligo, ifelse(-log10(p_val) > cap_value, cap_value, -log10(p_val)))
-
-# Generate volcano plot with ggplot2
-p <- ggplot(DEG_10x.big_fil_Oligo, aes(x = avg_log2FC, y = adjusted_p_val, color = color)) +
-  geom_point( size = 2, stroke = 0.2) +
-  scale_color_manual(values = c(`FDR < 0.05` = "#99b3e6",
-                                  `P < 0.05` = "#99b3e6",
-                                  `NS or FC < 0.26` = "gray")) +
-  labs(title = "Oligo SCZ vs CON",
-       x = element_blank(), # update x-axis label
-       y = element_blank()) +
-  theme_bw(base_size = 14) +
-  theme(plot.title = element_text(size = rel(1.4), hjust = 0.5),
-        axis.title = element_text(size = rel(1.2),
-                                  face = "bold"),
-        axis.text = element_text(size = rel(1)),plot.margin = unit(c(1, 1, 1, 1), "lines")) + # SCZd margin expansion
-  expand_limits(x = c(min(DEG_10x.big_fil_Micro_PVM$avg_log2FC-0.5), max(DEG_10x.big_fil_Micro_PVM$avg_log2FC)+0.5, y = c(0, min(-log(DEG_10x.big_fil_Micro_PVM$p_val)))))
-
-# SCZd gene labels for top significant genes
-top_genes<-DEG_10x.big_fil_Oligo%>%slice_max(abs(avg_log2FC), n=100)
-
-V_Oligo<-p + geom_text(data = top_genes, aes(label = Genes), size = 5, color = "black", check_overlap = TRUE) +
-  geom_vline(xintercept = c(0.26, -0.26), lty = "dashed") +
-    geom_hline(yintercept = -log10(0.05), lty = "dashed")+
-  guides(color = guide_legend(override.aes = list(stroke = 1))) +
-    theme(legend.position = "none")
-
-
-ggsave("Neuron_Oligo_volcano_SCZvsCON_LR_SCT.png", width = 7.5, height = 5)
-ggsave("Neuron_Oligo_volcano_SCZvsCON_LR_SCT.eps", width = 7.5, height = 5)
-
-
-
-
-
-SCZ_combined_multiRNA_sgl_fil_Micro_PVM<-subset(SCZ_combined_multiRNA_sgl_fil, idents = "Micro-PVM")
-Idents(SCZ_combined_multiRNA_sgl_fil_Micro_PVM) <- SCZ_combined_multiRNA_sgl_fil_Micro_PVM$Diagnosis
-SCZ_combined_multiRNA_sgl_fil_Micro_PVM <-PrepSCTFindMarkers(SCZ_combined_multiRNA_sgl_fil_Micro_PVM)
-DGE <-SCZ_combined_multiRNA_sgl_fil_Micro_PVM
-mito.index <- grep(pattern = "^MT-", x = rownames(SCZ_combined_multiRNA_sgl_fil_Micro_PVM@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- SCZ_combined_multiRNA_sgl_fil_Micro_PVM@assays$SCT@data[-mito.index, ]
-MTR.index <- grep(pattern = "^MTR", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-MTR.index, ]
-RP.index <- grep(pattern = "^RP", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-RP.index, ]
-
-
-DEG_10x.big_fil_Micro_PVM<- FindMarkers(DGE, ident.1 = "SCZ",
-                                ident.2 = "CON", test.use = "LR", latent.vars = c("Project", "nCount_RNA"),  assay ="SCT",logfc.threshold = 0,min.pct = 0.1,recorrect_umi=FALSE)
-DEG_10x.big_fil_Micro_PVM<- as.data.frame(DEG_10x.big_fil_Micro_PVM)
-DEG_10x.big_fil_Micro_PVM<- DEG_10x.big_fil_Micro_PVM%>%rownames_to_column(var = "Genes")
-
-DEG_10x.big_fil_Micro_PVM$color <- "NS or FC < 0.26"
-DEG_10x.big_fil_Micro_PVM$color[DEG_10x.big_fil_Micro_PVM$p_val < 0.05] <- "P < 0.05"
-DEG_10x.big_fil_Micro_PVM$color[DEG_10x.big_fil_Micro_PVM$p_val_SCZj < 0.05] <- "FDR < 0.05"
-DEG_10x.big_fil_Micro_PVM$color[abs(DEG_10x.big_fil_Micro_PVM$avg_log2FC) < 0.26] <- "NS or FC < 0.26"
-DEG_10x.big_fil_Micro_PVM$color <- factor(DEG_10x.big_fil_Micro_PVM$color,
-                        levels = c("NS or FC < 0.26", "P < 0.05",
-                                   "FDR < 0.05"))
-
-# Generate volcano plot with ggplot2
-p <- ggplot(DEG_10x.big_fil_Micro_PVM, aes(x = avg_log2FC, y = -log10(p_val), color = color)) +
-  geom_point( size = 2, stroke = 0.2) +
-  scale_color_manual(values = c(`FDR < 0.05` = "#99b3e6",
-                                  `P < 0.05` = "#99b3e6",
-                                  `NS or FC < 0.26` = "gray")) +
-  labs(title = "Micro-PVM SCZ vs CON",
-       x = expression("log"[2]*" Fold Change"), # update x-axis label
-       y = expression("-log"[10]*" p-value")) +
-  theme_bw(base_size = 14) +
-  theme(plot.title = element_text(size = rel(1.4), hjust = 0.5),
-        axis.title = element_text(size = rel(1.2),
-                                  face = "bold"),
-        axis.text = element_text(size = rel(1)),plot.margin = unit(c(1, 1, 1, 1), "lines")) + # SCZd margin expansion
-  expand_limits(x = c(min(DEG_10x.big_fil_Micro_PVM$avg_log2FC-1), max(DEG_10x.big_fil_Micro_PVM$avg_log2FC)+1, y = c(0, min(-log(DEG_10x.big_fil_Micro_PVM$p_val)))))
-
-# SCZd gene labels for top significant genes
-top_genes<-DEG_10x.big_fil_Micro_PVM%>%  slice_max(abs(avg_log2FC), n=80)
-
-V_Micro<-p + geom_text(data = top_genes, aes(label = Genes), size = 5, color = "black", check_overlap = TRUE) +
-  geom_vline(xintercept = c(0.26, -0.26), lty = "dashed") +
-    geom_hline(yintercept = -log10(0.05), lty = "dashed")+
-  guides(color = guide_legend(override.aes = list(stroke = 1))) +
-    theme(legend.position = "none")
-
-
-ggsave("Neuron_Micro_PVM_volcano_SCZvsCON_LR_SCT.png", width = 7.5, height = 5)
-ggsave("Neuron_Micro_PVM_volcano_SCZvsCON_LR_SCT.eps", width = 7.5, height = 5)
-
-
-
-SCZ_combined_multiRNA_sgl_fil_OPC<-subset(SCZ_combined_multiRNA_sgl_fil, idents = "OPC")
-Idents(SCZ_combined_multiRNA_sgl_fil_OPC) <- SCZ_combined_multiRNA_sgl_fil_OPC$Diagnosis
-SCZ_combined_multiRNA_sgl_fil_OPC <-PrepSCTFindMarkers(SCZ_combined_multiRNA_sgl_fil_OPC)
-DGE <-SCZ_combined_multiRNA_sgl_fil_OPC
-mito.index <- grep(pattern = "^MT-", x = rownames(SCZ_combined_multiRNA_sgl_fil_OPC@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- SCZ_combined_multiRNA_sgl_fil_OPC@assays$SCT@data[-mito.index, ]
-MTR.index <- grep(pattern = "^MTR", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-MTR.index, ]
-RP.index <- grep(pattern = "^RP", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-RP.index, ]
-
-
-DEG_10x.big_fil_OPC<- FindMarkers(DGE, ident.1 = "SCZ",
-                                ident.2 = "CON", test.use = "LR", latent.vars = c("Project", "nCount_RNA"),  assay ="SCT",logfc.threshold = 0,min.pct = 0.1,recorrect_umi=FALSE)
-DEG_10x.big_fil_OPC<- as.data.frame(DEG_10x.big_fil_OPC)
-DEG_10x.big_fil_OPC<- DEG_10x.big_fil_OPC%>%rownames_to_column(var = "Genes")
-
-DEG_10x.big_fil_OPC$color <- "NS or FC < 0.26"
-DEG_10x.big_fil_OPC$color[DEG_10x.big_fil_OPC$p_val < 0.05] <- "P < 0.05"
-DEG_10x.big_fil_OPC$color[DEG_10x.big_fil_OPC$p_val_SCZj < 0.05] <- "FDR < 0.05"
-DEG_10x.big_fil_OPC$color[abs(DEG_10x.big_fil_OPC$avg_log2FC) < 0.26] <- "NS or FC < 0.26"
-DEG_10x.big_fil_OPC$color <- factor(DEG_10x.big_fil_OPC$color,
-                        levels = c("NS or FC < 0.26", "P < 0.05",
-                                   "FDR < 0.05"))
-
-# Generate volcano plot with ggplot2
-p <- ggplot(DEG_10x.big_fil_OPC, aes(x = avg_log2FC, y = -log10(p_val), color = color)) +
-  geom_point( size = 2, stroke = 0.2) +
-  scale_color_manual(values = c(`FDR < 0.05` = "#99b3e6",
-                                  `P < 0.05` = "#99b3e6",
-                                  `NS or FC < 0.26` = "gray")) +
-  labs(title = "OPC SCZ vs CON",
-       x = element_blank(), # update x-axis label
-       y = element_blank()) +
-  theme_bw(base_size = 14) +
-  theme(plot.title = element_text(size = rel(1.4), hjust = 0.5),
-        axis.title = element_text(size = rel(1.2),
-                                  face = "bold"),
-        axis.text = element_text(size = rel(1)),plot.margin = unit(c(1, 1, 1, 1), "lines")) + # SCZd margin expansion
-  expand_limits(x = c(min(DEG_10x.big_fil_OPC$avg_log2FC-1), max(DEG_10x.big_fil_OPC$avg_log2FC)+1, y = c(0, min(-log(DEG_10x.big_fil_OPC$p_val)))))
-
-# SCZd gene labels for top significant genes
-top_genes<-DEG_10x.big_fil_OPC%>%slice_max(abs(avg_log2FC), n=80)
-
-
-V_OPC<-p + geom_text(data = top_genes, aes(label = Genes), size = 5, color = "black", check_overlap = TRUE) +
-  geom_vline(xintercept = c(0.26, -0.26), lty = "dashed") +
-    geom_hline(yintercept = -log10(0.05), lty = "dashed")+
-  guides(color = guide_legend(override.aes = list(stroke = 1))) +
-    theme(legend.position = "none")
-
-
-ggsave("Neuron_OPC_volcano_SCZvsCON_LR_SCT.png", width = 7.5, height = 5)
-ggsave("Neuron_OPC_volcano_SCZvsCON_LR_SCT.eps", width = 7.5, height = 5)
-
-
-
-
-(V_AS|V_Oligo|V_OPC)/(V_Micro|V_EXN|V_IN) +  plot_layout(guides  =  "collect")
-
-ggsave("Collected_volcano_SCZvsCON_LR_SCT.png", width = 17, height = 11, dpi = 650)
-ggsave("CollectedC_volcano_SCZvsCON_LR_SCT.eps", width = 17, height = 11, dpi = 650)
-
+## 4. Merge, Harmony integration, UMAP and clustering
+
+```{r integrate}
+obj <- merge(seu_list[[1]], y = seu_list[-1], add.cell.ids = names(seu_list), merge.data = TRUE)
+VariableFeatures(obj) <- features
+
+obj <- obj %>%
+  RunPCA(assay = "SCT", verbose = FALSE) %>%
+  FindNeighbors(reduction = "pca", dims = 1:30) %>%
+  FindClusters(resolution = 0.8) %>%
+  RunUMAP(dims = 1:30)
+
+DefaultAssay(obj) <- "SCT"
+obj <- RunHarmony(obj, group.by.vars = c("Batch", "Donor"))
+obj <- obj %>%
+  RunUMAP(reduction = "harmony", dims = 1:30) %>%
+  FindNeighbors(reduction = "harmony", dims = 1:30) %>%
+  FindClusters(resolution = 1.2)
+
+obj <- JoinLayers(obj, assay = "RNA")
+saveRDS(obj, file.path(out_dir, "SCZ_combined_multiRNA_sgl_fil.rds"))
+
+# Extended Data Fig. 3b: Louvain clustering at resolution 0.7 on the same graph (29 clusters)
+obj <- FindClusters(obj, resolution = 0.7, algorithm = 1)
+```
+
+## 5. Cell types (Fig. 3a)
+
+The 20 Azimuth subclasses were collapsed to 17 types (small subclasses merged); nuclei with an Azimuth subclass score < 0.5 were set aside as low-confidence.
+
+```{r annotate}
+fine_types <- c(
+  "L2/3 IT" = "L2/3 IT", "L5 IT" = "L5 IT", "L5 ET" = "L5 ET/NP", "L5/6 NP" = "L5 ET/NP",
+  "L6 CT" = "L6 CT", "L6 IT" = "L6 IT", "L6 IT Car3" = "L6 IT", "L6b" = "L6b",
+  "Pvalb" = "PVALB", "Sst" = "SST", "Sst Chodl" = "SST", "Vip" = "VIP", "Lamp5" = "LAMP5", "Sncg" = "SNCG",
+  "Astro" = "Astro", "Oligo" = "Oligo", "OPC" = "OPC", "Micro-PVM" = "Micro-PVM", "Endo" = "Endo", "VLMC" = "VLMC")
+
+obj$fine    <- unname(fine_types[as.character(obj$predicted.subclass)])
+obj$lowconf <- obj$predicted.subclass.score < 0.5
+
+# cell-type table used by the GWAS and ligand–receptor notebooks
+fwrite(data.table(barcode = colnames(obj), Donor = obj$Donor, Diagnosis = obj$Diagnosis,
+                  broad = as.character(obj$new_annotation), fine = obj$fine, lowconf = obj$lowconf),
+       file.path(out_dir, "fine_annotation.csv"))
+
+DimPlot(subset(obj, subset = lowconf == FALSE), group.by = "fine", label = TRUE) + NoLegend()   # Fig. 3a
+```
+
+## 6. Donor covariates
+
+Every diagnosis model uses sex, age, post-mortem interval (PMI) and sequencing batch (Supplementary Table 1).
+
+```{r covariates}
+donors <- fread(file.path(data_dir, "donor_covariates.csv"))    # Donor, Diagnosis, Sex, Age, PMI, Batch
+obj$Age <- donors$Age[match(obj$Donor, donors$Donor)]
+obj$PMI <- donors$PMI[match(obj$Donor, donors$Donor)]
+```
+
+## 7. Cell-type composition, SCZ vs CON (Fig. 3c)
+
+Per-donor proportions, arcsine-square-root transformed and tested with limma (the propeller approach), adjusted for sex, age, PMI and batch.
+
+```{r composition}
+cells <- obj@meta.data %>% filter(!lowconf)
+
+fractions <- cells %>%
+  count(Donor, fine) %>%
+  complete(Donor, fine, fill = list(n = 0)) %>%
+  group_by(Donor) %>% mutate(frac = n / sum(n)) %>% ungroup() %>%
+  select(Donor, fine, frac) %>%
+  pivot_wider(names_from = fine, values_from = frac)
+
+design_data <- donors[match(fractions$Donor, donors$Donor)]
+design <- model.matrix(~ Diagnosis + Sex + Age + PMI + Batch, data = design_data)
+
+transformed <- asin(sqrt(as.matrix(fractions[, -1])))
+fit <- eBayes(lmFit(t(transformed), design))
+composition <- topTable(fit, coef = "DiagnosisSCZ", number = Inf)
+write.csv(composition, file.path(out_dir, "composition_SCZvsCON.csv"))
+```
+
+The same counts were tested with scCODA (Bayesian Dirichlet-multinomial model, same covariates, age and PMI z-scored), once with
+an automatic reference cell type and once with oligodendrocytes as reference:
+
+```{python sccoda, eval = FALSE}
+from sccoda.util import cell_composition_data as dat
+from sccoda.util import comp_ana as mod
+
+# counts: one row per donor, one column per cell type, plus Diagnosis, Sex, Age, PMI, Batch
+data = dat.from_pandas(counts, covariate_columns = ["Donor", "Diagnosis", "Sex", "Age", "PMI", "Batch"])
+for reference in ["automatic", "Oligo"]:
+    model  = mod.CompositionalAnalysis(data, formula = "Diagnosis + Sex + Age + PMI + Batch", reference_cell_type = reference)
+    result = model.sample_hmc(num_results = 20000)
+    result.set_fdr(est_fdr = 0.05)
+    print(result.credible_effects())
+```
+
+## 8. Differential expression, SCZ vs CON, per cell type (Fig. 3f)
+
+MAST on every nucleus of a cell type, `~ Diagnosis + Batch + Sex + Age + PMI + CDR` (CDR, cellular detection rate),
+likelihood-ratio test on diagnosis. Genes detected in ≥ 10 % of the nuclei of that type; mitochondrial and ribosomal
+genes excluded. Sex-chromosome genes are then removed from the results and P values adjusted (Benjamini–Hochberg) within each type.
+DEG: adjusted P < 0.05 and |coefficient| ≥ log2(1.2) = 0.26. `avg_log2FC` holds the MAST diagnosis coefficient of the
+continuous component, which is on the natural-log scale of the normalised data (Methods).
+
+```{r mast}
+DefaultAssay(obj) <- "RNA"
+obj <- NormalizeData(obj)
+
+mito_ribo <- grep("^MT-|^RPL|^RPS|^MRPL|^MRPS", rownames(obj), value = TRUE)
+sex_genes <- c("XIST", "TSIX", "JPX", "FTX", "UTY", "DDX3Y", "KDM5D", "USP9Y", "EIF1AY", "RPS4Y1", "RPS4Y2", "ZFY",
+               "NLGN4Y", "TMSB4Y", "TXLNGY", "PRKY", "PCDH11Y", "TBL1Y", "AMELY", "SRY", "LINC00278")
+
+results <- list()
+for (cell_type in unique(obj$fine[!obj$lowconf])) {
+
+  nuclei <- colnames(obj)[obj$fine == cell_type & !obj$lowconf]
+  meta   <- obj@meta.data[nuclei, ]
+  if (any(table(meta$Diagnosis) < 30)) next                      # needs at least 30 nuclei per diagnosis
+
+  expr <- GetAssayData(obj, assay = "RNA", layer = "data")[, nuclei]
+  expr <- expr[!rownames(expr) %in% mito_ribo, ]
+  expr <- expr[Matrix::rowMeans(expr > 0) >= 0.10, ]
+  meta$CDR <- Matrix::colMeans(expr > 0)
+
+  # batch is left out when, within this type, it cannot be separated from diagnosis
+  meta$Batch <- droplevels(meta$Batch)
+  batch_by_dx <- table(meta$Batch, meta$Diagnosis)
+  use_batch <- nlevels(meta$Batch) > 1 && min(colSums(batch_by_dx > 0)) > 1
+  formula <- if (use_batch) ~ Diagnosis + Batch + Sex + Age + PMI + CDR else ~ Diagnosis + Sex + Age + PMI + CDR
+
+  sca <- FromMatrix(as.matrix(expr), cData = meta, fData = data.frame(primerid = rownames(expr)))
+  fit <- zlm(formula, sca, method = "glm")
+  lrt <- summary(fit, doLRT = "DiagnosisSCZ")$datatable
+
+  res <- merge(lrt[component == "H" & contrast == "DiagnosisSCZ", .(gene = primerid, pvalue = `Pr(>Chisq)`)],
+               lrt[component == "C" & contrast == "DiagnosisSCZ", .(gene = primerid, avg_log2FC = coef)], by = "gene")
+  res <- res[!gene %in% sex_genes & !grepl("^TTTY", gene)]
+  res$p_val_adj <- p.adjust(res$pvalue, "BH")
+  res$fine      <- cell_type
+  results[[cell_type]] <- res
+}
+mast <- rbindlist(results)
+write.csv(mast, file.path(out_dir, "MAST_SCZvsCON_all.csv"), row.names = FALSE)
+```
+
+Cell types with fewer than 10 nuclei in any donor (L5 ET/NP, L6b, SNCG, VLMC) and endothelial cells (annotation confidence)
+are not used for nucleus-level DGE (Fig. 3f); they stay in the composition and GWAS analyses.
+
+```{r deg-counts}
+not_tested <- c("L5 ET/NP", "L6b", "SNCG", "VLMC", "Endo")
+
+mast[!fine %in% not_tested & p_val_adj < 0.05 & abs(avg_log2FC) >= log2(1.2),
+     .(up_in_SCZ = sum(avg_log2FC > 0), down_in_SCZ = sum(avg_log2FC < 0)), by = fine]   # Fig. 3f
+```
+
+## 9. Donor pseudobulk, SCZ vs CON, per cell type (Supplementary Table 5b)
+
+Counts summed per cell type and donor (high-confidence nuclei), limma-voom `~ Diagnosis + Sex + Batch + Age + PMI`
+(a covariate with one level in a type is dropped), types with ≥ 3 donors per group. Mitochondrial and ribosomal genes excluded.
+The Ruzicka et al. and Alzheimer's comparison files read these two outputs.
+
+```{r pseudobulk}
+confident  <- subset(obj, subset = lowconf == FALSE)
+pb_counts  <- AggregateExpression(confident, assays = "RNA", group.by = c("fine", "Donor"), return.seurat = FALSE)$RNA
+donor_meta <- confident@meta.data %>% distinct(Donor, Diagnosis, Sex, Batch, Age, PMI)
+saveRDS(list(counts = pb_counts, donor_meta = donor_meta), file.path(out_dir, "pseudobulk_counts.rds"))
+
+genes <- grep("^MT-|^MT\\.|^RPL|^RPS|^MRPL|^MRPS", rownames(pb_counts), invert = TRUE, value = TRUE)
+pseudobulk <- list()
+for (cell_type in unique(confident$fine)) {
+  columns <- grep(paste0("^", gsub("([/()])", "\\\\\\1", cell_type), "_"), colnames(pb_counts), value = TRUE)
+  info <- donor_meta[match(sub(paste0("^", cell_type, "_"), "", columns), donor_meta$Donor), ]
+  info$Diagnosis <- factor(info$Diagnosis, levels = c("CON", "SCZ"))
+  if (length(columns) < 6 || min(table(info$Diagnosis)) < 3) next
+
+  y <- DGEList(counts = as.matrix(pb_counts[genes, columns]))
+  y <- calcNormFactors(y[filterByExpr(y, group = info$Diagnosis), , keep.lib.sizes = FALSE])
+  if (nrow(y) < 200) next
+  covariates <- c("Sex", "Batch", "Age", "PMI")[sapply(c("Sex", "Batch", "Age", "PMI"), function(v) length(unique(info[[v]])) > 1)]
+  design <- model.matrix(reformulate(c("Diagnosis", covariates)), data = info)
+  tt <- topTable(eBayes(lmFit(voom(y, design), design)), coef = "DiagnosisSCZ", number = Inf, sort.by = "none")
+  pseudobulk[[cell_type]] <- data.table(fine = cell_type, gene = rownames(tt), pb_log2FC = tt$logFC, pb_p = tt$P.Value, pb_padj = tt$adj.P.Val)
+}
+fwrite(rbindlist(pseudobulk), file.path(out_dir, "pseudobulk_SCZvsCON_all.csv"))
 ```

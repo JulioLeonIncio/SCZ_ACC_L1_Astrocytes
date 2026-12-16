@@ -1,0 +1,448 @@
+---
+title: "Astrocyte subtypes: spatial classes, snRNA-seq subtypes, markers and SCZ vs CON"
+author: "J. Leon"
+output: html_document
+---
+
+Visium: 12 ACC sections (6 CON, 6 SCZ). snRNA-seq: astrocyte nuclei of 14 donors (7 CON, 7 SCZ).
+Raw data and the processed objects are on Synapse (syn61253365).
+The MAST fits and the astrocyte subclustering were run on a Linux server; the rest on a laptop.
+
+Figures: Fig. 4a–e; Extended Data Fig. 4a–g. The Fig. 4d GSEA is in the GSEA file.
+
+```{r setup}
+library(Seurat)
+library(ggplot2)
+library(harmony)
+library(scCustomize)
+library(MAST)
+library(BiocParallel)
+library(data.table)
+library(dplyr)              # loaded last so count(), filter() etc. are dplyr's
+library(tidyr)
+
+visium_dir <- "results/Visium"                  # merged Visium object with BANKSY domains (Visium_processing_and_DGE_analysis.Rmd)
+data_dir   <- "sn_RNA_seq"                      # snRNA-seq object and donor table
+out_dir    <- "results/astrocytes"
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+
+register(MulticoreParam(workers = 8))
+donors <- fread(file.path(data_dir, "donor_covariates.csv"))    # Donor, Diagnosis, Sex, Age, PMI, Batch
+```
+
+## 1. Astrocyte-high Visium spots and their spatial class (Extended Data Fig. 4a–c)
+
+A pan-astrocyte score (ALDH1L1, AQP4, GLUL) is computed per spot; spots at or above the 75th percentile are
+astrocyte-high. Their BANKSY domain gives the class: L1, WM, or GM (L2/3, L5, L6 and Astro-GM).
+
+```{r visium-score}
+visium <- readRDS(file.path(visium_dir, "seu_merged.rds"))
+DefaultAssay(visium) <- "Spatial"
+if (!"data" %in% Layers(visium[["Spatial"]])) visium <- NormalizeData(visium, normalization.method = "LogNormalize")
+
+pan_astro <- c("ALDH1L1", "AQP4", "GLUL")
+visium <- AddModuleScore(visium, features = list(pan_astro), name = "PanAstro_score", assay = "Spatial")
+
+q75 <- quantile(visium$PanAstro_score1, 0.75)
+visium$Astro_enriched <- ifelse(visium$PanAstro_score1 >= q75, "Astro_High", "Astro_Low")
+
+# for display only, L5 and L6 are pooled
+visium$Domain <- as.character(visium$Regions)
+visium$Domain[visium$Domain %in% c("L5", "L6")] <- "L5/6"
+spots <- visium@meta.data
+
+ggplot(spots, aes(Domain, PanAstro_score1)) + geom_violin() + geom_boxplot(width = 0.12) + coord_flip()    # Ext. Data Fig. 4a, left
+spots %>% count(Domain, Astro_enriched) %>% group_by(Domain) %>% mutate(pct = 100 * n / sum(n)) %>%
+  filter(Astro_enriched == "Astro_High") %>% ggplot(aes(Domain, pct)) + geom_col() + coord_flip()          # Ext. Data Fig. 4a, middle
+VlnPlot(visium, features = pan_astro, group.by = "Domain", pt.size = 0)                                    # Ext. Data Fig. 4a, right
+ggplot(spots, aes(PanAstro_score1)) + geom_histogram(bins = 60) + geom_vline(xintercept = q75)            # Ext. Data Fig. 4b, left
+ggplot(spots, aes(y = Donor, fill = Astro_enriched)) + geom_bar(position = "fill")                         # Ext. Data Fig. 4b, right
+SpatialDimPlot(visium, group.by = c("Astro_enriched", "Domain"), images = "CON_40")                       # Ext. Data Fig. 4c
+```
+
+## 2. L1, GM and WM astrocyte markers from Visium (Extended Data Fig. 4d)
+
+MAST mixed model on the astrocyte-high spots, `~ Spatial_Class + State + Batch + Sex + CDR + pan-astrocyte score + (1 | Donor)`,
+GM as reference. Mitochondrial and ribosomal genes removed; genes detected in ≥ 10 % of spots.
+L1 vs GM and WM vs GM: likelihood-ratio test of each coefficient. L1 vs WM: Wald test of the contrast on the same fit.
+The reported effect is the coefficient of the continuous component (natural-log scale). Run on the server.
+
+```{r visium-mast}
+hi <- subset(visium, Astro_enriched == "Astro_High")
+regions <- as.character(hi$Regions)
+hi$Spatial_Class <- case_when(
+  regions == "L1" ~ "L1",
+  regions == "WM" ~ "WM",
+  regions %in% c("L2/3", "L5", "L6", "Astro-GM") ~ "GM",
+  TRUE ~ "Other")
+hi <- subset(hi, Spatial_Class %in% c("L1", "WM", "GM"))
+
+hi <- JoinLayers(hi, assay = "Spatial")
+hi <- NormalizeData(hi)
+expr <- GetAssayData(hi, layer = "data", assay = "Spatial")
+expr <- expr[!grepl("^MT-|^MTR|^RPL|^RPS|^MRPL|^MRPS", rownames(expr)), ]
+expr <- expr[Matrix::rowMeans(expr > 0) >= 0.10, ]
+
+meta <- hi@meta.data
+meta$CDR <- Matrix::colMeans(expr > 0)
+meta$PanAstro_score1_scaled <- scale(meta$PanAstro_score1)[, 1]
+meta$Spatial_Class <- factor(meta$Spatial_Class, levels = c("GM", "L1", "WM"))
+meta$Donor <- factor(meta$Donor)
+meta$State <- factor(meta$State)
+meta$Batch <- factor(meta$Batch)
+
+sca <- FromMatrix(as.matrix(expr), cData = meta, fData = data.frame(primerid = rownames(expr)))
+fit <- zlm(~ Spatial_Class + State + Batch + Sex + CDR + PanAstro_score1_scaled + (1 | Donor), sca,
+           method = "glmer", ebayes = FALSE, strictConvergence = FALSE, parallel = TRUE)
+
+lrt_table <- function(fit, coefficient) {
+  lrt <- summary(fit, doLRT = coefficient)$datatable
+  res <- merge(lrt[component == "H" & contrast == coefficient, .(gene = primerid, pvalue = `Pr(>Chisq)`)],
+               lrt[component == "C" & contrast == coefficient, .(gene = primerid, log2FoldChange = coef)],
+               by = "gene", all.x = TRUE)
+  res$padj <- p.adjust(res$pvalue, "BH")
+  res
+}
+l1_vs_gm <- lrt_table(fit, "Spatial_ClassL1")
+wm_vs_gm <- lrt_table(fit, "Spatial_ClassWM")
+
+coefs <- coef(fit, "C")
+wald <- waldTest(fit, Hypothesis("Spatial_ClassL1 - Spatial_ClassWM"))
+l1_vs_wm <- data.table(gene = rownames(coefs),
+                       log2FoldChange = coefs[, "Spatial_ClassL1"] - coefs[, "Spatial_ClassWM"],
+                       pvalue = wald[, "hurdle", "Pr(>Chisq)"])
+l1_vs_wm$padj <- p.adjust(l1_vs_wm$pvalue, "BH")
+
+visium_dge <- rbind(l1_vs_wm[, comparison := "L1_vs_WM"], l1_vs_gm[, comparison := "L1_vs_GM"], wm_vs_gm[, comparison := "WM_vs_GM"])
+fwrite(visium_dge, file.path(out_dir, "Visium_astro_MAST_L1_GM_WM.csv"))
+
+ggplot(visium_dge, aes(log2FoldChange, -log10(pvalue), colour = padj < 0.05 & abs(log2FoldChange) > log2(1.15))) +
+  geom_point(size = 0.5) + facet_wrap(~ comparison)                                                        # Ext. Data Fig. 4d
+```
+
+Consensus markers: up in one class against both others (coefficient > 0.5, adjusted P < 0.05). For this call the
+L1 vs WM test was the difference of the two GM-referenced coefficients with the larger of their two P values.
+
+```{r visium-consensus}
+derived <- merge(l1_vs_gm[, .(gene, lfc_L1 = log2FoldChange, p_L1 = pvalue)],
+                 wm_vs_gm[, .(gene, lfc_WM = log2FoldChange, p_WM = pvalue)], by = "gene")
+derived$log2FoldChange <- derived$lfc_L1 - derived$lfc_WM
+derived$pvalue <- pmax(derived$p_L1, derived$p_WM, na.rm = TRUE)
+derived$padj <- p.adjust(derived$pvalue, "BH")
+
+up   <- function(res) res$gene[res$padj < 0.05 & res$log2FoldChange >  0.5]
+down <- function(res) res$gene[res$padj < 0.05 & res$log2FoldChange < -0.5]
+consensus <- list(
+  L1 = intersect(up(l1_vs_gm), up(derived)),
+  WM = intersect(up(wm_vs_gm), down(derived)),
+  GM = intersect(down(l1_vs_gm), down(wm_vs_gm)))
+saveRDS(consensus, file.path(out_dir, "Visium_consensus_markers.rds"))
+```
+
+## 3. Astrocyte subclustering of the snRNA-seq nuclei (Extended Data Fig. 4e)
+
+Astrocytes (Azimuth `Astro`) from the integrated object of the snRNA-seq file: per-donor SCTransform v2,
+3,500 integration features without mitochondrial and ribosomal genes, Harmony on donor, Louvain at resolution 0.3.
+Subcluster 7 (fewer than 50 nuclei) is removed and subcluster 6 is merged into 0 (no significant differential
+expression between them). Run on the server.
+
+```{r subcluster}
+obj <- readRDS(file.path("results/snRNAseq", "SCZ_combined_multiRNA_sgl_fil.rds"))      # sn_RNA_seq_analysis_DGE.Rmd
+Idents(obj) <- obj$new_annotation
+astro <- subset(obj, idents = "Astro")
+
+astro_list <- SplitObject(astro, split.by = "Donor")
+astro_list <- lapply(astro_list, SCTransform, assay = "RNA", vst.flavor = "v2")
+
+features <- SelectIntegrationFeatures(object.list = astro_list, nfeatures = 4000)
+features <- head(features[!grepl("^(MT-|RPL|RPS|MRPL|MRPS)", features, ignore.case = TRUE)], 3500)
+
+astro <- Merge_Seurat_List(astro_list, merge.data = TRUE, project = "astro", add.cell.ids = names(astro_list))
+VariableFeatures(astro) <- features
+DefaultAssay(astro) <- "SCT"
+astro <- RunPCA(astro)
+astro <- RunHarmony(astro, group.by.vars = "Donor")
+astro <- astro %>%
+  RunUMAP(reduction = "harmony", dims = 1:30) %>%
+  FindNeighbors(reduction = "harmony", dims = 1:30) %>%
+  FindClusters(resolution = 0.3)
+
+Idents(astro) <- astro$SCT_snn_res.0.3
+astro <- subset(astro, idents = "7", invert = TRUE)
+astro <- RenameIdents(astro, "6" = "0")
+astro$SubClusters <- Idents(astro)
+astro <- PrepSCTFindMarkers(astro)
+
+DimPlot(astro, group.by = "SubClusters")                                                                   # Ext. Data Fig. 4e, left
+```
+
+## 4. Subcluster scores on the Visium signatures and subtype names (Extended Data Fig. 4e–f)
+
+Each nucleus is scored on five-gene L1, WM and GM modules; each subcluster is named after the module that
+dominates it (subcluster 5 = L1, the interlaminar astrocytes, shown as ILA in Fig. 4).
+
+```{r module-scores}
+# scored on the default assay after subclustering (SCT)
+L1_genes <- c("MT1G", "CST3", "CXCL14", "DKK3", "CLU")
+WM_genes <- c("CRYAB", "CD44", "NFASC", "AHNAK", "AQP1")
+GM_genes <- c("GRM3", "GPM6A", "SLC1A2", "PDE4D", "SLC1A3")
+
+astro <- AddModuleScore(astro, features = list(L1_genes), name = "L1_score", seed = 42)
+astro <- AddModuleScore(astro, features = list(WM_genes), name = "WM_score", seed = 42)
+astro <- AddModuleScore(astro, features = list(GM_genes), name = "GM_score", seed = 42)
+
+# z-scored modules, highest one per nucleus, tabulated per subcluster
+z <- scale(astro@meta.data[, c("L1_score1", "WM_score1", "GM_score1")])
+astro$module_call <- c("L1", "WM", "GM")[apply(z, 1, which.max)]
+table(astro$SubClusters, astro$module_call)
+
+subtype_names <- c("0" = "GM_I", "1" = "WM", "2" = "GM_II", "3" = "GM_III", "4" = "GM_IV", "5" = "L1")
+astro$Astro_Subtypes <- unname(subtype_names[as.character(astro$SubClusters)])
+saveRDS(astro, file.path("results/snRNAseq", "SCZ_combined_multiRNA_sgl_fil_Astro.rds"))   # read by the GWAS, ligand-receptor, Visium and Ruzicka files
+
+# from here on: log-normalised RNA
+DefaultAssay(astro) <- "RNA"
+astro <- JoinLayers(astro, assay = "RNA")
+astro <- NormalizeData(astro)
+
+# Visium classification markers (also the right-hand block of Fig. 4b)
+visium_markers <- c("CST3", "CLU", "SPARCL1", "CPE", "DKK3", "MT1G",       # L1
+                    "GRM3", "SLC1A3", "GJB6", "SLC1A2",                    # GM
+                    "CRYAB", "CD44", "NFASC", "S100B")                     # WM
+
+DotPlot(astro, features = visium_markers, group.by = "SubClusters")                                       # Ext. Data Fig. 4e, right
+VlnPlot(astro, features = c("L1_score1", "GM_score1", "WM_score1"), group.by = "SubClusters", pt.size = 0) # Ext. Data Fig. 4f, left
+DimPlot(astro, group.by = "Astro_Subtypes")                                                                # Ext. Data Fig. 4f, right
+```
+
+## 5. Subtype markers, MAST (Fig. 4b)
+
+One MAST fit on all astrocyte nuclei, `~ Astro_Subtypes + Diagnosis + Batch + Sex + CDR`, ILA (L1) as reference.
+The five subtype-vs-ILA pairs: likelihood-ratio test of the coefficient. The ten other pairs: Wald test of the
+contrast on the same fit. Benjamini–Hochberg within each pair. Run on the server.
+
+```{r subtype-mast}
+subtypes <- c("L1", "GM_I", "GM_II", "GM_III", "GM_IV", "WM")
+astro$Astro_Subtypes <- factor(astro$Astro_Subtypes, levels = subtypes)
+astro$Diagnosis <- factor(astro$Diagnosis, levels = c("CON", "SCZ"))
+astro$Sex <- factor(astro$Sex)
+astro$Batch <- factor(astro$Batch)
+
+expr <- GetAssayData(astro, layer = "data", assay = "RNA")
+expr <- expr[!grepl("^MT-|^MT\\.|^RPL|^RPS|^MRPL|^MRPS", rownames(expr)), ]
+expr <- expr[Matrix::rowMeans(expr > 0) >= 0.10, ]
+meta <- astro@meta.data
+meta$CDR <- Matrix::colMeans(expr > 0)
+
+sca <- FromMatrix(as.matrix(expr), cData = meta, fData = data.frame(primerid = rownames(expr)), check_sanity = FALSE)
+fit_B <- zlm(~ Astro_Subtypes + Diagnosis + Batch + Sex + CDR, sca, method = "glm", ebayes = FALSE, parallel = TRUE)
+
+pairs <- list()
+for (x in subtypes[-1]) {
+  res <- lrt_table(fit_B, paste0("Astro_Subtypes", x))
+  pairs[[x]] <- res[, comparison := paste0(x, "_vs_L1")]
+}
+coefs <- coef(fit_B, "C")
+for (pair in combn(subtypes[-1], 2, simplify = FALSE)) {
+  a <- paste0("Astro_Subtypes", pair[1])
+  b <- paste0("Astro_Subtypes", pair[2])
+  wald <- waldTest(fit_B, Hypothesis(paste(a, "-", b)))
+  res <- data.table(gene = rownames(coefs), log2FoldChange = coefs[, a] - coefs[, b], pvalue = wald[, "hurdle", "Pr(>Chisq)"])
+  res$padj <- p.adjust(res$pvalue, "BH")
+  pairs[[paste(pair, collapse = "_")]] <- res[, comparison := paste0(pair[1], "_vs_", pair[2])]
+}
+pairwise <- rbindlist(pairs, use.names = TRUE)
+fwrite(pairwise, file.path(out_dir, "MAST_subtype_pairwise.csv"))
+```
+
+## 6. Top five markers per subtype (Fig. 4a, 4b)
+
+A marker is higher in its subtype than in every other subtype (adjusted P < 0.05 in all five pairs), detected in
+≥ 50 % of the subtype's nuclei and ≥ 10 points more than in any other subtype; ranked by the smallest, then the mean,
+of its five effects. A subtype with fewer than three markers is re-run at 40 % / 5 points, then 30 % / 3 points.
+Housekeeping, haemoglobin, ribosomal, mitochondrial, lncRNA and the Visium classification genes are not eligible.
+
+```{r top-markers}
+housekeeping <- c("GAPDH", "B2M", "EEF1A1", "EEF1A2", "EEF1G", "EEF2", "FTH1", "FTL", "UBC", "UBA52", "UBB",
+                  "MALAT1", "NEAT1", "XIST", "KCNQ1OT1", "HSP90AA1", "HSP90AB1",
+                  "HBA1", "HBA2", "HBB", "HBD", "HBG1", "HBG2", "ALAS2")
+artifact_regex <- "^(RPL|RPS|MRPL|MRPS|MT-|MTRNR|HSPA|HSPB|EIF[0-9]|ENSG|LINC|MIR[0-9])|-(AS|IT)[0-9]+$"
+
+# fraction of nuclei of each subtype in which a gene is detected
+norm <- GetAssayData(astro, layer = "data", assay = "RNA")
+pct <- sapply(subtypes, function(s) Matrix::rowMeans(norm[, astro$Astro_Subtypes == s] > 0))
+
+pairwise <- pairwise[!is.na(padj) & !is.na(log2FoldChange)]
+pairwise[, c("A", "B") := tstrsplit(comparison, "_vs_", fixed = TRUE)]
+
+top_markers <- function(target, min_pct, min_diff) {
+  df <- pairwise[A == target | B == target]
+  df[, lfc := ifelse(A == target, log2FoldChange, -log2FoldChange)]       # positive = higher in target
+  df <- df[!gene %in% c(visium_markers, housekeeping) & !grepl(artifact_regex, gene)]
+  wide <- df %>%
+    group_by(gene) %>%
+    filter(n() == 5, all(lfc > 0), all(padj < 0.05)) %>%
+    summarise(min_lfc = min(lfc), mean_lfc = mean(lfc))
+  others <- setdiff(subtypes, target)
+  wide$pct_target <- pct[wide$gene, target]
+  wide$pct_diff <- wide$pct_target - apply(pct[wide$gene, others, drop = FALSE], 1, max)
+  wide %>%
+    filter(pct_target >= min_pct, pct_diff >= min_diff) %>%
+    arrange(desc(min_lfc), desc(mean_lfc)) %>%
+    head(5) %>%
+    mutate(subtype = target)
+}
+
+markers <- list()
+for (s in subtypes) {
+  res <- top_markers(s, 0.50, 0.10)
+  if (nrow(res) < 3) res <- top_markers(s, 0.40, 0.05)
+  if (nrow(res) < 3) res <- top_markers(s, 0.30, 0.03)
+  markers[[s]] <- res
+}
+markers <- bind_rows(markers)
+write.csv(markers, file.path(out_dir, "Subtype_top5_markers.csv"), row.names = FALSE)
+
+DimPlot(astro, group.by = c("Astro_Subtypes", "Diagnosis"), shuffle = TRUE, seed = 42)                     # Fig. 4a
+DotPlot(astro, features = unique(c(markers$gene, visium_markers)), group.by = "Astro_Subtypes")             # Fig. 4b
+```
+
+## 7. SCZ vs CON per subtype (Fig. 4c)
+
+MAST per subtype on every nucleus of that subtype, `~ Diagnosis + Batch + Sex + Age + PMI + CDR`, likelihood-ratio
+test on diagnosis; ≥ 30 nuclei per diagnosis, genes detected in ≥ 10 % of the nuclei, mitochondrial and ribosomal
+genes excluded, Benjamini–Hochberg within each subtype. Run on the server. The GSEA on these results (Fig. 4d)
+is in the GSEA file.
+
+```{r scz-vs-con}
+astro$Age <- donors$Age[match(astro$Donor, donors$Donor)]
+astro$PMI <- donors$PMI[match(astro$Donor, donors$Donor)]
+all_expr <- GetAssayData(astro, layer = "data", assay = "RNA")
+all_expr <- all_expr[!grepl("^MT-|^MT\\.|^RPL|^RPS|^MRPL|^MRPS", rownames(all_expr)), ]
+
+results <- list()
+for (s in subtypes) {
+  nuclei <- colnames(astro)[astro$Astro_Subtypes == s]
+  meta <- astro@meta.data[nuclei, ]
+  if (any(table(meta$Diagnosis) < 30)) next
+
+  expr <- all_expr[, nuclei]
+  expr <- expr[Matrix::rowMeans(expr > 0) >= 0.10, ]
+  meta$CDR <- Matrix::colMeans(expr > 0)
+  meta$Batch <- droplevels(meta$Batch)
+
+  sca <- FromMatrix(as.matrix(expr), cData = meta, fData = data.frame(primerid = rownames(expr)), check_sanity = FALSE)
+  fit <- zlm(~ Diagnosis + Batch + Sex + Age + PMI + CDR, sca, method = "glm", ebayes = FALSE, parallel = TRUE)
+  res <- lrt_table(fit, "DiagnosisSCZ")
+  results[[s]] <- res[, Astro_Subtypes := s]
+}
+mast <- rbindlist(results)
+fwrite(mast, file.path(out_dir, "MAST_SCZvsCON_astro_subtypes.csv"))
+```
+
+Volcano dots are coloured by six astrocyte themes (a gene in several themes takes the last one listed) in two tiers:
+strict, adjusted P < 0.01 and |coefficient| > log2(1.2) = 0.26; nominal, adjusted P < 0.05 and > log2(1.15) = 0.20.
+`log2FoldChange` holds the MAST diagnosis coefficient of the continuous component, on the natural-log scale of the normalised data (Methods).
+
+```{r volcano}
+reactive_genes <- c("GFAP", "VIM", "SERPINA3", "CD44", "CHI3L1", "COLEC12", "MAOB", "CP", "CRYAB", "S100B",
+                    "S100A6", "S100A4", "SOX9", "FGFR3", "MGST1", "TIMP1", "GADD45B", "ALDH1L1")
+themes <- list(
+  "Pan-reactive"         = reactive_genes,
+  "Glycolysis / lactate" = c("PFKFB3", "HK2", "PGK1", "ENO2", "ALDOA", "PDK1", "PFKL", "LDHA", "LDHB", "SLC16A1",
+                             "SLC16A3", "SLC2A1", "HILPDA", "HIF1A", "EPAS1", "EGLN3"),
+  "Iron / metal"         = c("CP", "SLC39A14", "FTH1", "FTL", "MT1A", "MT1E", "MT1G", "MT1H", "MT1X", "MT2A", "MT3",
+                             "SLC40A1", "SLC11A2", "HMOX1", "HEPH", "NQO1", "FECH", "TFRC", "FXN"),
+  "Complement / ECM"     = c("C3", "C1S", "C1R", "C1RL", "C4A", "C4B", "CFI", "CFB", "CFH", "SERPING1", "COL4A1",
+                             "COL4A2", "FN1", "SPARC", "SPARCL1", "A2M", "ITGB4", "F3", "LRP1", "COLEC12"),
+  "BBB / endfoot"        = c("AQP4", "AQP1", "DTNA", "UTRN", "DAG1", "ATP1A2", "KCNJ10", "MLC1", "GJA1", "GJB6",
+                             "HEPACAM", "BCAN", "AGT", "IGFBP7", "F3", "COL4A1", "COL4A2", "LAMA1", "LAMB1", "SPARCL1"),
+  "Synapse support"      = c("SLC1A2", "SLC1A3", "GLUL", "GRM3", "GRM5", "SLC6A11", "SPON1", "NLGN1", "NLGN3",
+                             "NLGN2", "NRXN1", "CHRDL1", "THBS4", "GPC1", "APOE", "SPARCL1"))
+
+mast$theme <- NA_character_
+mast$tier <- "ns"
+for (th in names(themes)) {
+  in_theme <- mast$gene %in% themes[[th]]
+  strict   <- in_theme & mast$padj < 0.01 & abs(mast$log2FoldChange) > log2(1.2)
+  nominal  <- in_theme & mast$padj < 0.05 & abs(mast$log2FoldChange) > log2(1.15) & !strict
+  mast$theme[strict | nominal] <- th
+  mast$tier[strict] <- "strict"
+  mast$tier[nominal] <- "nominal"
+}
+fwrite(mast, file.path(out_dir, "MAST_SCZvsCON_withThemes.csv"))                       # read by Replication_Ruzicka.Rmd
+
+ggplot(mast, aes(log2FoldChange, pmin(-log10(padj), 50), colour = theme, size = tier)) +
+  geom_point() + facet_wrap(~ factor(Astro_Subtypes, levels = subtypes), nrow = 1)                       # Fig. 4c
+```
+
+## 8. Reactive programme per donor and subtype (Fig. 4e)
+
+The 18 pan-reactive genes are scored per nucleus, averaged per donor and subtype (subtypes with ≥ 10 nuclei in a
+donor), and compared SCZ vs CON: one-sided Wilcoxon rank-sum test (SCZ > CON), Cliff's δ, and a linear model with
+sex, age, PMI and batch. "All astrocytes" is the per-donor mean over the subtypes.
+
+```{r reactive}
+astro <- AddModuleScore(astro, features = list(reactive_genes), name = "React")
+
+per_donor <- as.data.table(astro@meta.data)[, .(score = mean(React1), n = .N), by = .(Donor, Diagnosis, Astro_Subtypes)]
+per_donor <- merge(per_donor, donors[, .(Donor, Sex, Age, PMI, Batch)], by = "Donor")
+
+cliff <- function(con, scz) mean(sign(outer(scz, con, "-")))
+lm_p  <- function(d) summary(lm(score ~ Diagnosis + Sex + Age + PMI + Batch, data = d))$coefficients["DiagnosisSCZ", ]
+
+by_subtype <- per_donor[n >= 10, .(
+  con     = median(score[Diagnosis == "CON"]),
+  scz     = median(score[Diagnosis == "SCZ"]),
+  delta   = median(score[Diagnosis == "SCZ"]) - median(score[Diagnosis == "CON"]),
+  cliff   = cliff(score[Diagnosis == "CON"], score[Diagnosis == "SCZ"]),
+  p       = wilcox.test(score[Diagnosis == "SCZ"], score[Diagnosis == "CON"], alternative = "greater")$p.value,
+  beta_lm = lm_p(.SD)[1],
+  p_lm    = lm_p(.SD)[4]), by = Astro_Subtypes]
+
+all_astro <- per_donor[, .(score = mean(score)), by = .(Donor, Diagnosis, Sex, Age, PMI, Batch)]
+pan_p     <- wilcox.test(all_astro[Diagnosis == "SCZ"]$score, all_astro[Diagnosis == "CON"]$score, alternative = "greater")$p.value
+pan_cliff <- cliff(all_astro[Diagnosis == "CON"]$score, all_astro[Diagnosis == "SCZ"]$score)
+pan_lm    <- lm_p(all_astro)
+fwrite(by_subtype, file.path(out_dir, "Reactive_programme_by_subtype.csv"))
+
+ggplot(by_subtype, aes(y = reorder(Astro_Subtypes, delta))) +
+  geom_segment(aes(x = con, xend = scz, yend = reorder(Astro_Subtypes, delta))) +
+  geom_point(aes(x = con, colour = "CON")) + geom_point(aes(x = scz, colour = "SCZ"))                     # Fig. 4e
+```
+
+## 9. Functional axes per subtype (Extended Data Fig. 4g)
+
+Six curated gene sets are scored per nucleus (AddModuleScore), averaged per subtype and diagnosis, and rescaled
+on one common range over all subtypes and both diagnoses. The panel shows the CON donors.
+
+```{r radar}
+axes <- list(
+  "Glutamate homeostasis" = c("SLC1A2", "SLC1A3", "GLUL", "GRM3", "GRM5", "SLC38A1", "SLC38A2", "GLS", "GLUD1",
+                              "SLC7A11", "SLC6A11", "ALDH5A1"),
+  "Inflammatory response" = c("C3", "C1S", "C1R", "SERPINA3", "CHI3L1", "CXCL10", "CXCL12", "IL6", "IL33",
+                              "NFKBIA", "NFKB1", "STAT3", "GFAP", "VIM", "LCN2"),
+  "Synapse support"       = c("SPARCL1", "SPARC", "THBS1", "THBS2", "GPC4", "GPC6", "CHRDL1", "NRXN1", "NLGN1",
+                              "PCDH17", "MEGF10", "MERTK"),
+  "Metabolic support"     = c("SLC2A1", "HK1", "HK2", "PFKFB3", "LDHA", "LDHB", "SLC16A1", "PCK2", "GBE1", "PYGB",
+                              "ATP1A2", "ATP1B2", "SLC25A4", "COX6A1"),
+  "BBB regulation"        = c("AQP4", "AQP1", "DTNA", "DAG1", "LAMA2", "HEPACAM", "AGT", "EDNRB", "S1PR1", "F3",
+                              "IGFBP7", "BCAN"),                                          # "Glia limitans" on the panel
+  "Lipid metabolism"      = c("APOE", "CLU", "HMGCR", "HMGCS1", "SQLE", "FDFT1", "LDLR", "ABCA1", "FASN", "SCD",
+                              "ACSL3", "ACSL5", "FABP7", "PLIN2"))
+
+for (ax in names(axes)) {
+  astro <- AddModuleScore(astro, features = list(intersect(axes[[ax]], rownames(astro))), name = "axis", seed = 42)
+  astro@meta.data[[ax]] <- astro$axis1
+}
+
+radar <- astro@meta.data %>%
+  group_by(Astro_Subtypes, Diagnosis) %>%
+  summarise(across(all_of(names(axes)), mean), .groups = "drop") %>%
+  pivot_longer(all_of(names(axes)), names_to = "axis", values_to = "score")
+radar$score_100 <- 100 * (radar$score - min(radar$score)) / (max(radar$score) - min(radar$score))
+write.csv(radar, file.path(out_dir, "Radar_axis_scores.csv"), row.names = FALSE)
+
+ggplot(filter(radar, Diagnosis == "CON"), aes(axis, score_100, group = 1)) +
+  geom_polygon(fill = NA, colour = "black") + coord_polar() + facet_wrap(~ Astro_Subtypes, nrow = 1)        # Ext. Data Fig. 4g
+```

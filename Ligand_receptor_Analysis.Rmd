@@ -1,667 +1,380 @@
+---
+title: "Ligand–receptor analysis in layer 1: CellChat interactome, donor-pseudobulk test, inducer genes and receptors"
+author: "J. Leon"
+output: html_document
+---
 
+14 snRNA-seq donors (7 CON, 7 SCZ) and the layer-1 Visium spots. Raw data and the processed objects are on Synapse (syn61253365).
+The atlas comes from `sn_RNA_seq_analysis_DGE.Rmd`; the astrocyte subtypes (L1 = ILA, GM_I–GM_IV, WM) from the astrocyte notebook.
 
-```{r}
-ptm = Sys.time()
+Figures: Fig. 5g–i, Fig. 6b, Fig. 6d; Supplementary Table 9 (inducer ligands and receptors per cell type).
 
-library(CellChat)
-library(patchwork)
-library(CellChat)
+```{r setup}
 library(Seurat)
+library(Matrix)
+library(dplyr)
+library(tidyr)
+library(CellChat)
+library(edgeR)
+library(ggplot2)
+library(data.table)
+
+sn_dir     <- "results/snRNAseq"
+atlas_file <- file.path(sn_dir, "SCZ_combined_multiRNA_sgl_fil.rds")
+astro_file <- file.path(sn_dir, "SCZ_combined_multiRNA_sgl_fil_Astro.rds")   # astrocyte nuclei with Astro_Subtypes
+fine_file  <- file.path(sn_dir, "fine_annotation.csv")                       # barcode, Donor, Diagnosis, fine, lowconf
+donor_file <- "sn_RNA_seq/donor_covariates.csv"                              # Donor, Diagnosis, Sex, Age, PMI, Batch
+visium_c2l <- "results/Visium/cell2location_L1/abundance_q05.csv"                 # cell2location, layer-1 reference (6 types)
+gwas_dir   <- "gwas"                                                         # MAGMA gene output (PGC3 SCZ)
+out_dir    <- "results/ligand_receptor"
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+set.seed(42)
 ```
 
+## 1. Cell-type nodes for the interactome
 
+Astrocytes take their subtype from the astrocyte object (matched by barcode). Excitatory neurons are split into L2/3 IT
+(the layer-1 partner) and deeper excitatory neurons; the Azimuth VLMC subclass (called "Pericytes" in the broad annotation)
+is kept as its own node.
 
-```{r}
-#from the previus analysis I created the list of object based on donors
+```{r nodes}
+atlas <- readRDS(atlas_file)
+DefaultAssay(atlas) <- "RNA"
+atlas <- JoinLayers(atlas, assay = "RNA")
+atlas <- NormalizeData(atlas)
 
+astro <- readRDS(astro_file)
+# the astrocyte object prefixes the donor to each barcode; both sides are trimmed to start at "ACC_"
+trim_barcode  <- function(x) sub("^.*?ACC_", "ACC_", x)
+astro_subtype <- setNames(as.character(astro$Astro_Subtypes), trim_barcode(colnames(astro)))
 
-data.inputCON_40 = Seurat::GetAssayData(list_objects$CON_40, layer = "data", assay = "SCT")
+label    <- as.character(atlas$new_annotation)
+subclass <- as.character(atlas$predicted.subclass)
+is_astro <- label == "Astro"
+label[is_astro] <- astro_subtype[trim_barcode(colnames(atlas))[is_astro]]
+label[label == "Neuron_Ex" & subclass == "L2/3 IT"] <- "L2/3 IT"
+label[label == "Neuron_Ex" & subclass != "L2/3 IT"] <- "Neuron_Ex_deep"
+label[subclass == "VLMC"] <- "VLMC"
+atlas$cc_label <- label
 
+nodes <- c("L1", "GM_I", "GM_II", "GM_III", "GM_IV", "WM", "L2/3 IT", "Neuron_Ex_deep", "Neuron_Inh",
+           "Micro-PVM", "Oligo", "OPC", "Endo", "VLMC")
+lr_obj <- subset(atlas, cells = colnames(atlas)[!is.na(atlas$cc_label) & atlas$cc_label %in% nodes])
 
-
-metaCON_40 = data.frame(labels = list_objects$CON_40$Regions, samples = "CON_40", row.names = names(list_objects$CON_40$Regions))
-unique(metaCON_40$labels)
-
-#using the coordinated of original C_40 bc thre is an unsolved complication in the objects arised from split seurat fucntion
-spatial.locsCON_40 = Seurat::GetTissueCoordinates(C_40, scale = NULL, cols = c("imagerow", "imagecol")) 
-
-rownames(spatial.locsCON_40) <- paste0("C_40_", rownames(spatial.locsCON_40))
-matchingbarcodes <- intersect(rownames(metaCON_40), rownames(spatial.locsCON_40))
-spatial.locsCON_40<- spatial.locsCON_40[matchingbarcodes,]
-
-
-
-scalefactorsCON_40 = jsonlite::fromJSON(txt = file.path("/home/julio.l/Analysis/Kubo/Visium_Kubo/Old_Visium/40_results/spatial/", "scalefactors_json.json"))
-spot.size = 65 # the theoretical spot size (um) in 10X Visium
-conversion.factorCON_40 = spot.size/scalefactorsCON_40$spot_diameter_fullres
-spatial.factorsCON_40 = data.frame(ratio = conversion.factorCON_40, tol = spot.size/2)
-
-
-data.inputCON_42 = Seurat::GetAssayData(list_objects$CON_42, layer = "data", assay = "SCT")
-metaCON_42 = data.frame(labels = list_objects$CON_42$Regions, samples = "CON_42", row.names = names(list_objects$CON_42$Regions))
-unique(metaCON_42$labels)
-spatial.locsCON_42 = Seurat::GetTissueCoordinates(C_42, scale = NULL, cols = c("imagerow", "imagecol")) 
-
-rownames(spatial.locsCON_42) <- paste0("C_42_", rownames(spatial.locsCON_42))
-matchingbarcodes <- intersect(rownames(metaCON_42), rownames(spatial.locsCON_42))
-spatial.locsCON_42<- spatial.locsCON_42[matchingbarcodes,]
-
-scalefactorsCON_42 = jsonlite::fromJSON(txt = file.path("/home/julio.l/Analysis/Kubo/Visium_Kubo/Old_Visium/42_results/spatial/", "scalefactors_json.json"))
-spot.size = 65 # the theoretical spot size (um) in 10X Visium
-conversion.factorCON_42 = spot.size/scalefactorsCON_42$spot_diameter_fullres
-spatial.factorsCON_42 = data.frame(ratio = conversion.factorCON_42, tol = spot.size/2)
-
-
-data.inputCON_43 = Seurat::GetAssayData(list_objects$CON_43, layer = "data", assay = "SCT")
-metaCON_43 = data.frame(labels = list_objects$CON_43$Regions, samples = "CON_43", row.names = names(list_objects$CON_43$Regions))
-unique(metaCON_43$labels)
-spatial.locsCON_43 = Seurat::GetTissueCoordinates(C_43, scale = NULL, cols = c("imagerow", "imagecol")) 
-
-rownames(spatial.locsCON_43) <- paste0("C_43_", rownames(spatial.locsCON_43))
-matchingbarcodes <- intersect(rownames(metaCON_43), rownames(spatial.locsCON_43))
-spatial.locsCON_43<- spatial.locsCON_43[matchingbarcodes,]
-
-scalefactorsCON_43 = jsonlite::fromJSON(txt = file.path("/home/julio.l/Analysis/Kubo/Visium_Kubo/Old_Visium/43_results/spatial/", "scalefactors_json.json"))
-spot.size = 65 # the theoretical spot size (um) in 10X Visium
-conversion.factorCON_43 = spot.size/scalefactorsCON_43$spot_diameter_fullres
-spatial.factorsCON_43 = data.frame(ratio = conversion.factorCON_43, tol = spot.size/2)
-
-
-data.inputCON_59 = Seurat::GetAssayData(list_objects$CON_59, layer = "data", assay = "SCT")
-metaCON_59 = data.frame(labels = list_objects$CON_59$Regions, samples = "CON_59", row.names = names(list_objects$CON_59$Regions))
-unique(metaCON_59$labels)
-spatial.locsCON_59 = Seurat::GetTissueCoordinates(C_59, scale = NULL, cols = c("imagerow", "imagecol")) 
-
-rownames(spatial.locsCON_59) <- paste0("C_59_", rownames(spatial.locsCON_59))
-matchingbarcodes <- intersect(rownames(metaCON_59), rownames(spatial.locsCON_59))
-spatial.locsCON_59<- spatial.locsCON_59[matchingbarcodes,]
-
-scalefactorsCON_59 = jsonlite::fromJSON(txt = file.path("/home/julio.l/Analysis/Kubo/Visium_Kubo/Old_Visium/59_results/spatial/", "scalefactors_json.json"))
-spot.size = 65 # the theoretical spot size (um) in 10X Visium
-conversion.factorCON_59 = spot.size/scalefactorsCON_59$spot_diameter_fullres
-spatial.factorsCON_59 = data.frame(ratio = conversion.factorCON_59, tol = spot.size/2)
-
-
-data.inputSCZ_17 = Seurat::GetAssayData(list_objects$SCZ_17, layer = "data", assay = "SCT")
-metaSCZ_17 = data.frame(labels = list_objects$SCZ_17$Regions, samples = "SCZ_17", row.names = names(list_objects$SCZ_17$Regions))
-unique(metaSCZ_17$labels)
-spatial.locsSCZ_17 = Seurat::GetTissueCoordinates(Z_17, scale = NULL, cols = c("imagerow", "imagecol")) 
-
-rownames(spatial.locsSCZ_17) <- paste0("Z_17_", rownames(spatial.locsSCZ_17))
-matchingbarcodes <- intersect(rownames(metaSCZ_17), rownames(spatial.locsSCZ_17))
-spatial.locsSCZ_17<- spatial.locsSCZ_17[matchingbarcodes,]
-
-scalefactorsSCZ_17 = jsonlite::fromJSON(txt = file.path("/home/julio.l/Analysis/Kubo/Visium_Kubo/Old_Visium/17_results/spatial/", "scalefactors_json.json"))
-spot.size = 65 # the theoretical spot size (um) in 10X Visium
-conversion.factorSCZ_17 = spot.size/scalefactorsSCZ_17$spot_diameter_fullres
-spatial.factorsSCZ_17 = data.frame(ratio = conversion.factorSCZ_17, tol = spot.size/2)
-
-
-data.inputSCZ_19 = Seurat::GetAssayData(list_objects$SCZ_19, layer = "data", assay = "SCT")
-metaSCZ_19 = data.frame(labels = list_objects$SCZ_19$Regions, samples = "SCZ_19", row.names = names(list_objects$SCZ_19$Regions))
-unique(metaSCZ_19$labels)
-spatial.locsSCZ_19 = Seurat::GetTissueCoordinates(Z_19, scale = NULL, cols = c("imagerow", "imagecol")) 
-
-rownames(spatial.locsSCZ_19) <- paste0("Z_19_", rownames(spatial.locsSCZ_19))
-matchingbarcodes <- intersect(rownames(metaSCZ_19), rownames(spatial.locsSCZ_19))
-spatial.locsSCZ_19<- spatial.locsSCZ_19[matchingbarcodes,]
-
-scalefactorsSCZ_19 = jsonlite::fromJSON(txt = file.path("/home/julio.l/Analysis/Kubo/Visium_Kubo/Old_Visium/49_results/spatial/", "scalefactors_json.json"))
-spot.size = 65 # the theoretical spot size (um) in 10X Visium
-conversion.factorSCZ_19 = spot.size/scalefactorsSCZ_19$spot_diameter_fullres
-spatial.factorsSCZ_19 = data.frame(ratio = conversion.factorSCZ_19, tol = spot.size/2)
-
-
-data.inputSCZ_38 = Seurat::GetAssayData(list_objects$SCZ_38, layer = "data", assay = "SCT")
-metaSCZ_38 = data.frame(labels = list_objects$SCZ_38$Regions, samples = "SCZ_38", row.names = names(list_objects$SCZ_38$Regions))
-unique(metaSCZ_38$labels)
-spatial.locsSCZ_38 = Seurat::GetTissueCoordinates(Z_38, scale = NULL, cols = c("imagerow", "imagecol")) 
-
-rownames(spatial.locsSCZ_38) <- paste0("Z_38_", rownames(spatial.locsSCZ_38))
-matchingbarcodes <- intersect(rownames(metaSCZ_38), rownames(spatial.locsSCZ_38))
-spatial.locsSCZ_38<- spatial.locsSCZ_38[matchingbarcodes,]
-
-scalefactorsSCZ_38 = jsonlite::fromJSON(txt = file.path("/home/julio.l/Analysis/Kubo/Visium_Kubo/Old_Visium/38_results/spatial/", "scalefactors_json.json"))
-spot.size = 65 # the theoretical spot size (um) in 10X Visium
-conversion.factorSCZ_38 = spot.size/scalefactorsSCZ_38$spot_diameter_fullres
-spatial.factorsSCZ_38 = data.frame(ratio = conversion.factorSCZ_38, tol = spot.size/2)
-
-
-
-data.inputSCZ_47 = Seurat::GetAssayData(list_objects$SCZ_47, layer = "data", assay = "SCT")
-metaSCZ_47 = data.frame(labels = list_objects$SCZ_47$Regions, samples = "SCZ_47", row.names = names(list_objects$SCZ_47$Regions))
-unique(metaSCZ_47$labels)
-spatial.locsSCZ_47 = Seurat::GetTissueCoordinates(Z_47, scale = NULL, cols = c("imagerow", "imagecol")) 
-
-rownames(spatial.locsSCZ_47) <- paste0("Z_47_", rownames(spatial.locsSCZ_47))
-matchingbarcodes <- intersect(rownames(metaSCZ_47), rownames(spatial.locsSCZ_47))
-spatial.locsSCZ_47<- spatial.locsSCZ_47[matchingbarcodes,]
-
-scalefactorsSCZ_47 = jsonlite::fromJSON(txt = file.path("/home/julio.l/Analysis/Kubo/Visium_Kubo/Old_Visium/47_results/spatial/", "scalefactors_json.json"))
-spot.size = 65 # the theoretical spot size (um) in 10X Visium
-conversion.factorSCZ_47 = spot.size/scalefactorsSCZ_47$spot_diameter_fullres
-spatial.factorsSCZ_47 = data.frame(ratio = conversion.factorSCZ_47, tol = spot.size/2)
-
-
-
+# mitochondrial and ribosomal genes are left out of the interactome
+genes_keep <- grep("^(MT-|RPL|RPS|MRPL|MRPS)", rownames(lr_obj), value = TRUE, invert = TRUE)
 ```
 
-```{r}
-#create two cell chat objects based on Disease, here CON
-
-genes.common_CON <- Reduce(intersect, list(rownames(data.inputCON_40), rownames(data.inputCON_42), rownames(data.inputCON_43), rownames(data.inputCON_59)))
-
-
-data.input_CON <- cbind(data.inputCON_40[genes.common_CON, ], data.inputCON_42[genes.common_CON, ], data.inputCON_43[genes.common_CON, ], data.inputCON_59[genes.common_CON, ])
-
-
-
-meta_CON <- rbind(metaCON_40, metaCON_42, metaCON_43, metaCON_59)
-rownames(meta_CON) <- colnames(data.input_CON)
-# a factor level should be defined for the `meta$labels` and `meta$samples`
-meta_CON$labels <- factor(meta_CON$labels)
-meta_CON$samples <- factor(meta_CON$samples)
-unique(meta_CON$samples)
-
-spatial.locs_CON <- rbind(spatial.locsCON_40, spatial.locsCON_42, spatial.locsCON_43, spatial.locsCON_59 )
-rownames(spatial.locs_CON) <- colnames(data.input_CON)
-
-spatial.factors_CON <- rbind(spatial.factorsCON_40, spatial.factorsCON_42, spatial.factorsCON_43, spatial.factorsCON_59  )
-
-cellchat_SCZ <- createCellChat(object = data.input_CON, meta = meta_CON, group.by = "labels",
-                           datatype = "spatial", coordinates = spatial.locs_CON, spatial.factors = spatial.factors_CON )
-
-
-cellchat_SCZ@data.signaling
-
-```
-```{r}
-
-#create two cell chat objects based on Disease, here CON
-
-genes.common_SCZ <- Reduce(intersect, list(rownames(data.inputSCZ_17), rownames(data.inputSCZ_19), rownames(data.inputSCZ_38), rownames(data.inputSCZ_47)))
-
-
-data.input_SCZ <- cbind(data.inputSCZ_17[genes.common_SCZ, ], data.inputSCZ_19[genes.common_SCZ, ], data.inputSCZ_38[genes.common_SCZ, ], data.inputSCZ_47[genes.common_SCZ, ])
-
-meta_SCZ <- rbind(metaSCZ_17, metaSCZ_19, metaSCZ_38, metaSCZ_47)
-rownames(meta_SCZ) <- colnames(data.input_SCZ)
-# a factor level should be defined for the `meta$labels` and `meta$samples`
-meta_SCZ$labels <- factor(meta_SCZ$labels)
-meta_SCZ$samples <- factor(meta_SCZ$samples)
-unique(meta_SCZ$labels)
-
-spatial.locs_SCZ <- rbind(spatial.locsSCZ_17, spatial.locsSCZ_19, spatial.locsSCZ_38, spatial.locsSCZ_47 )
-rownames(spatial.locs_SCZ) <- colnames(data.input_SCZ)
-
-spatial.factors_SCZ <- rbind(spatial.factorsSCZ_17, spatial.factorsSCZ_19, spatial.factorsSCZ_38, spatial.factorsSCZ_47  )
-
-cellchat_SCZ <- createCellChat(object = data.input_SCZ, meta = meta_SCZ, group.by = "labels",
-                           datatype = "spatial", coordinates = spatial.locs_SCZ, spatial.factors = spatial.factors_SCZ)
-
-
-cellchat_SCZ@data
-
-```
-```{r}
-CellChatDB <- CellChatDB.human # use CellChatDB.human if running on human data
-
-# use a subset of CellChatDB for cell-cell communication analysis
-CellChatDB.use <- subsetDB(CellChatDB, search = "Secreted Signaling", key = "annotation") # use Secreted Signaling
-# set the used database in the object
-
-
-cellchat_CON@DB <- CellChatDB.use
-cellchat_SCZ@DB <- CellChatDB.use
-
-
-future::plan("multisession", workers = 8) 
-cellchat_CON<- subsetData(cellchat_CON) # This step is necessary even if using the whole database
-cellchat_SCZ <- subsetData(cellchat_SCZ)
-cellchat_CON<- identifyOverExpressedGenes(cellchat_CON)
-cellchat_SCZ <- identifyOverExpressedGenes(cellchat_SCZ)
-
-cellchat_CON <- identifyOverExpressedInteractions(cellchat_CON, variable.both = F)
-
-cellchat_SCZ <- identifyOverExpressedInteractions(cellchat_SCZ, variable.both = F)
-
-
-```
-```{r}
-ptm = Sys.time()
-future::plan("multisession", workers = 10)
-cellchat_CON <- computeCommunProb(cellchat_CON, type = "truncatedMean", trim = 0.075, 
-                              distance.use = FALSE, interaction.range = 300, scale.distance = NULL,
-                              contact.dependent = TRUE, contact.range = 100)
-
-
-cellchat_SCZ <- computeCommunProb(cellchat_SCZ, type = "truncatedMean", trim = 0.075, 
-                              distance.use = FALSE, interaction.range = 300, scale.distance = NULL,
-                              contact.dependent = TRUE, contact.range = 100)
-```
-```{r}
-cellchat_CON <- filterCommunication(cellchat_CON, min.cells = 10, min.samples=3)#min samples at in 3 out of 4 in our case
-
-cellchat_SCZ <- filterCommunication(cellchat_SCZ, min.cells = 10, min.samples=3)
-
-cellchat_CON <- computeCommunProbPathway(cellchat_CON)
-
-cellchat_SCZ <- computeCommunProbPathway(cellchat_SCZ)
-
-
-cellchat_CON <- aggregateNet(cellchat_CON)
-cellchat_SCZ <- aggregateNet(cellchat_SCZ)
-
-
-execution.time = Sys.time() - ptm
-print(as.numeric(execution.time, units = "secs"))
-#> [1] 188.3582
-
-```
-
-```{r}
-
-groupSize <- as.numeric(table(cellchat_CON@idents))
-par(mfrow = c(1,2), xpd=TRUE)
-netVisual_circle(cellchat_CON@net$count, vertex.weight = rowSums(cellchat_CON@net$count), weight.scale = T, label.edge= F, title.name = "Number of interactions")
-netVisual_circle(cellchat_CON@net$weight, vertex.weight = rowSums(cellchat_CON@net$weight), weight.scale = T, label.edge= F, title.name = "Interaction weights/strength")
-
-
-
-groupSize <- as.numeric(table(cellchat_SCZ@idents))
-par(mfrow = c(1,2), xpd=TRUE)
-netVisual_circle(cellchat_SCZ@net$count, vertex.weight = rowSums(cellchat_SCZ@net$count), weight.scale = T, label.edge= F, title.name = "Number of interactions")
-netVisual_circle(cellchat_SCZ@net$weight, vertex.weight = rowSums(cellchat_SCZ@net$weight), weight.scale = T, label.edge= F, title.name = "Interaction weights/strength")
-
-```
-```{r}
-
-netVisual_heatmap(cellchat_CON, measure = "count", color.heatmap = "Blues")
-netVisual_heatmap(cellchat_CON, measure = "weight", color.heatmap = "Blues")
-
-cellchat_CON@netP$prob
-
-par(mfrow=c(1,1), xpd = TRUE) # `xpd = TRUE` should be added to show the title
-netVisual_aggregate(cellchat_CON, signaling = "BMP", layout = "circle")
-
-cellchat_CON <- netAnalysis_computeCentrality(cellchat_CON, slot.name = "netP") # the slot 'netP' means the inferred intercellular communication network of signaling pathways
-# Visualize the computed centrality scores using heatmap, allowing ready identification of major signaling roles of cell groups
-par(mfrow=c(1,1))
-netAnalysis_signalingRole_network(cellchat_CON, signaling = "GAS", width = 8, height = 2.5, font.size = 10)
-
-
-
-
-netAnalysis_contribution(cellchat_CON, signaling = "BMP")
-
-spatialFeaturePlot(cellchat_CON, pairLR.use = "IGFBP3_TMEM219", sample.use = "CON_40", point.size = 1.5, do.binary = TRUE, cutoff = 0.1, enriched.only = F, color.heatmap = "Reds", direction = 1)
-
-
-
-spatialFeaturePlot(cellchat_CON, pairLR.use = "IGFBP3_TMEM219", sample.use = "CON_43", point.size = 0.5, do.binary = FALSE, cutoff = 0.1, enriched.only = F, color.heatmap = "Reds", direction = 1)
-
-
-
-
-#SCZ
-
-netVisual_heatmap(cellchat_SCZ, measure = "count", color.heatmap = "Blues")
-netVisual_heatmap(cellchat_SCZ, measure = "weight", color.heatmap = "Blues")
-
-cellchat_SCZ@netP$prob
-
-par(mfrow=c(1,1), xpd = TRUE) # `xpd = TRUE` should be added to show the title
-netVisual_aggregate(cellchat_SCZ, signaling = "BMP", layout = "circle")
-
-cellchat_SCZ <- netAnalysis_computeCentrality(cellchat_SCZ, slot.name = "netP") # the slot 'netP' means the inferred intercellular communication network of signaling pathways
-# Visualize the computed centrality scores using heatmap, allowing ready identification of major signaling roles of cell groups
-par(mfrow=c(1,1))
-netAnalysis_signalingRole_network(cellchat_SCZ, signaling = "GAS", width = 8, height = 2.5, font.size = 10)
-
-par(mfrow=c(1,1))
-
-
-
-
-
-
-netAnalysis_contribution(cellchat_SCZ, signaling = "PTN")
-
-spatialFeaturePlot(cellchat_SCZ, pairLR.use = "IGFBP3_TMEM219", sample.use = "SCZ_17", point.size = 1.5, do.binary = TRUE, cutoff = 0.1, enriched.only = F, color.heatmap = "Reds", direction = 1)
-
-
-spatialFeaturePlot(cellchat_SCZ, pairLR.use = "IGFBP3_TMEM219", sample.use = "SCZ_17", point.size = 0.5, do.binary = FALSE, cutoff = 0.1, enriched.only = F, color.heatmap = "Reds", direction = 1)
-
-
-
-```
-```{r}
-#perfrom a comparative analysis across conditions
-
-object.list <- list(CON = cellchat_CON, SCZ = cellchat_SCZ)
-cellchat <- mergeCellChat(object.list, add.names = names(object.list))
-save(object.list, file = "cellchat_object.list_humanCON_SCZ.RData")
-save(cellchat, file = "cellchat_merged_CON_SCZ.RData")
-
-gg1 <- compareInteractions(cellchat, show.legend = F, group = c(1,2))
-gg2 <- compareInteractions(cellchat, show.legend = F, group = c(1,2), measure = "weight")
-gg1 + gg2
-
-par(mfrow = c(1,2), xpd=TRUE)
-netVisual_diffInteraction(cellchat, weight.scale = T)
-netVisual_diffInteraction(cellchat, weight.scale = T, measure = "weight")
-
-#
-
-
-
-
-
-```
-```{r}
-gg1 <- netVisual_heatmap(cellchat)
-#> Do heatmap based on a merged object
-gg2 <- netVisual_heatmap(cellchat, measure = "weight")
-#> Do heatmap based on a merged object
-gg1 + gg2
-```
-```{r}
-png("circle_plot_intercations_CON_SCZ.png", width = 2000, height = 1200, res = 300)
-weight.max <- getMaxWeight(object.list, attribute = c("idents","count"))
-par(mfrow = c(1,2), xpd=TRUE)
-for (i in 1:length(object.list)) {
-  netVisual_circle(object.list[[i]]@net$count, weight.scale = T, label.edge= F, edge.weight.max = weight.max[2], edge.width.max = 12, title.name = paste0("Number of interactions - ", names(object.list)[i]))
+## 2. CellChat, one object per diagnosis
+
+CellChatDB.human, tri-mean communication probability, donor as the CellChat `samples` key. Nodes with fewer than 10 nuclei
+in a diagnosis are dropped before the run.
+
+```{r cellchat}
+run_cellchat <- function(diagnosis) {
+  s <- subset(lr_obj, cells = colnames(lr_obj)[lr_obj$Diagnosis == diagnosis])
+  node_size <- table(s$cc_label)
+  s <- subset(s, cells = colnames(s)[s$cc_label %in% names(node_size)[node_size >= 10]])
+
+  data_use <- GetAssayData(s, assay = "RNA", layer = "data")[genes_keep, ]
+  meta <- data.frame(group = as.character(s$cc_label), samples = as.character(s$Donor), row.names = colnames(s))
+
+  cc <- createCellChat(object = data_use, meta = meta, group.by = "group")
+  cc@DB <- CellChatDB.human
+  cc <- subsetData(cc)
+  cc <- identifyOverExpressedGenes(cc)
+  cc <- identifyOverExpressedInteractions(cc)
+  cc <- computeCommunProb(cc, type = "triMean", raw.use = TRUE)
+  cc <- filterCommunication(cc, min.cells = 10)
+  cc <- computeCommunProbPathway(cc)
+  cc <- aggregateNet(cc)
+  netAnalysis_computeCentrality(cc, slot.name = "netP")
 }
-dev.off()
+
+cc_CON <- run_cellchat("CON")
+cc_SCZ <- run_cellchat("SCZ")
+cc_merged <- mergeCellChat(list(CON = cc_CON, SCZ = cc_SCZ), add.names = c("CON", "SCZ"), cell.prefix = TRUE)
+saveRDS(cc_merged, file.path(out_dir, "cellchat_merged.rds"))
+
+# every significant pair, per diagnosis (input to Fig. 5h, i)
+lr_pairs <- bind_rows(mutate(subsetCommunication(cc_CON), dataset = "CON"),
+                      mutate(subsetCommunication(cc_SCZ), dataset = "SCZ"))
+write.csv(lr_pairs, file.path(out_dir, "L1_all_LR_per_condition.csv"), row.names = FALSE)
 ```
 
+## 3. Interaction strength within the layer-1 niche, SCZ − CON (Fig. 5g)
 
-```{r}
-num.link <- sapply(object.list, function(x) {rowSums(x@net$count) + colSums(x@net$count)-diag(x@net$count)})
-weight.MinMax <- c(min(num.link), max(num.link)) # control the dot size in the different datasets
-gg <- list()
-for (i in 1:length(object.list)) {
-  gg[[i]] <- netAnalysis_signalingRole_scatter(object.list[[i]], title = names(object.list)[i], weight.MinMax = weight.MinMax)
+Six niche cell types. snRNA-seq: the CellChat aggregated interaction weight. Visium: the same weight multiplied by how much
+each pair of cell types shares the same layer-1 spot (mean over L1 spots of the product of their cell2location fractions).
+
+```{r niche}
+niche <- c("Endo", "L1", "Neuron_Inh", "L2/3 IT", "Neuron_Ex_deep", "Micro-PVM")     # L1 = ILA
+
+weight_CON <- cc_merged@net$CON$weight[niche, niche]
+weight_SCZ <- cc_merged@net$SCZ$weight[niche, niche]
+
+abundance <- read.csv(visium_c2l, check.names = FALSE)
+abundance <- abundance[grepl("^L1", abundance$Regions), ]
+cell_types <- intersect(c("Astro", "Endo", "GM_I", "GM_II", "GM_III", "GM_IV", "L1", "L2/3 IT", "Micro-PVM",
+                          "Neuron_Ex_deep", "Neuron_Inh", "OPC", "Oligo", "VLMC", "WM"), names(abundance))
+fractions <- as.matrix(abundance[, cell_types])
+fractions <- fractions / rowSums(fractions, na.rm = TRUE)
+fractions[is.nan(fractions)] <- 0
+
+co_occurrence <- function(diagnosis) {
+  f <- fractions[abundance$State == diagnosis, niche, drop = FALSE]
+  crossprod(f) / nrow(f)                      # mean over spots of frac_A * frac_B
 }
-#> Signaling role analysis on the aggregated cell-cell communication network from all signaling pathways
-#> Signaling role analysis on the aggregated cell-cell communication network from all signaling pathways
-patchwork::wrap_plots(plots = gg)
 
-ggsave("Aggregated_Cell-Cell_communication_COn_SCZ.png", width = 7 , height = 2.8)
-ggsave("Aggregated_Cell-Cell_communication_COn_SCZ.eps", width = 7 , height = 2.8)
+diff_snRNA  <- weight_SCZ - weight_CON
+diff_visium <- weight_SCZ * co_occurrence("SCZ") - weight_CON * co_occurrence("CON")
 
-```
-```{r}
-ptm = Sys.time()
-
-cellchat <- computeNetSimilarityPairwise(cellchat, type = "functional")
-#> Compute signaling network similarity for datasets 1 2
-cellchat <- netEmbedding(cellchat, type = "functional")
-#> Manifold learning of the signaling networks for datasets 1 2
-cellchat <- netClustering(cellchat, type = "functional")
-#> Classification learning of the signaling networks for datasets 1 2
-# Visualization in 2D-space
-netVisual_embeddingPairwise(cellchat, type = "functional", label.size = 3.5)
-#> 2D visualization of signaling networks from datasets 1 2
-```
-```{r}
-cellchat <- computeNetSimilarityPairwise(cellchat, type = "structural")
-cellchat <- netEmbedding(cellchat, type = "structural")
-cellchat <- netClustering(cellchat, type = "structural")
-# Visualization in 2D-space
-netVisual_embeddingPairwise(cellchat, type = "structural", label.size = 3.5)
-netVisual_embeddingPairwiseZoomIn(cellchat, type = "structural", nCol = 2)
+ggplot(as.data.frame(as.table(diff_visium)), aes(Var2, Var1, fill = Freq)) + geom_tile() + scale_fill_gradient2() +
+  labs(x = "Receiver", y = "Sender")                                                   # Fig. 5g, Visium
+ggplot(as.data.frame(as.table(diff_snRNA)), aes(Var2, Var1, fill = Freq)) + geom_tile() + scale_fill_gradient2() +
+  labs(x = "Receiver", y = "Sender")                                                   # Fig. 5g, snRNA-seq
 ```
 
-```{r}
-rankSimilarity(cellchat, type = "functional")
-#> Compute the distance of signaling networks between datasets 1 2
+## 4. Donor-pseudobulk ligand–receptor test, SCZ vs CON (statistics for Fig. 5g–i)
+
+CellChat's per-nucleus test treats nuclei as replicates, so Fig. 5g–i are descriptive. The differential test is done on
+donor pseudobulks: edgeR quasi-likelihood per node, `~ Sex + Age + PMI + Batch + Diagnosis` (covariates that are constant
+within a node are dropped; nodes whose design is not estimable or leaves < 3 residual df are skipped). A CellChatDB pair
+counts as changed when the ligand moves in the sender AND the receptor in the receiver, in the same direction:
+pair P = max(ligand P, receptor P), Benjamini–Hochberg within each astrocyte subtype, FDR < 0.05.
+For a complex, the subunit with the smallest P in that node is used.
+
+```{r pseudobulk}
+donors <- fread(donor_file)
+
+counts <- GetAssayData(lr_obj, assay = "RNA", layer = "counts")
+sample <- factor(paste(lr_obj$Donor, lr_obj$cc_label, sep = "||"))
+pseudobulk <- as.matrix(counts %*% sparse.model.matrix(~ 0 + sample))
+colnames(pseudobulk) <- levels(sample)
+
+pb_meta <- data.frame(Donor = sub("\\|\\|.*", "", colnames(pseudobulk)), node = sub(".*\\|\\|", "", colnames(pseudobulk)))
+pb_meta <- cbind(pb_meta, as.data.frame(donors)[match(pb_meta$Donor, donors$Donor), c("Diagnosis", "Sex", "Age", "PMI", "Batch")])
+pb_meta$Diagnosis <- factor(pb_meta$Diagnosis, levels = c("CON", "SCZ"))
+pb_meta$Sex   <- factor(pb_meta$Sex)
+pb_meta$Batch <- factor(pb_meta$Batch)
+
+node_de <- list()
+for (node in nodes) {
+  cols <- which(pb_meta$node == node)
+  meta <- pb_meta[cols, ]
+  if (length(cols) < 6 || length(unique(meta$Diagnosis)) < 2) next
+
+  y <- DGEList(counts = pseudobulk[, cols], group = meta$Diagnosis)
+  y <- y[filterByExpr(y, group = meta$Diagnosis), , keep.lib.sizes = FALSE]
+  y <- calcNormFactors(y)
+
+  covariates <- c("Sex", "Age", "PMI", "Batch")
+  covariates <- covariates[sapply(covariates, function(v) length(unique(meta[[v]])) > 1)]
+  design <- model.matrix(reformulate(c(covariates, "Diagnosis")), data = meta)
+  if (qr(design)$rank < ncol(design) || nrow(meta) - ncol(design) < 3) next
+
+  y <- estimateDisp(y, design)
+  fit <- glmQLFit(y, design)
+  res <- topTags(glmQLFTest(fit, coef = "DiagnosisSCZ"), n = Inf)$table
+  res$gene <- rownames(res)
+  res$node <- node
+  node_de[[node]] <- res
+}
+write.csv(bind_rows(node_de), file.path(out_dir, "pseudobulk_DE_perNode_SCZvsCON.csv"), row.names = FALSE)
+
+# ligand-receptor pairs and complex subunits from CellChatDB
+lr_db     <- CellChatDB.human$interaction
+complexes <- CellChatDB.human$complex
+genes_tested <- unique(unlist(lapply(node_de, function(d) d$gene)))
+subunits <- function(x) {
+  if (!x %in% rownames(complexes)) return(intersect(x, genes_tested))
+  s <- unlist(complexes[x, ])
+  intersect(s[s != "" & !is.na(s)], genes_tested)
+}
+strongest <- function(genes, node) {
+  d <- node_de[[node]][node_de[[node]]$gene %in% genes, ]
+  if (nrow(d) == 0) NULL else d[which.min(d$PValue), ]
+}
+
+# every astrocyte subtype with every partner, both directions
+astro_types <- c("L1", "GM_I", "GM_II", "GM_III", "GM_IV", "WM")
+partners    <- c("L2/3 IT", "Neuron_Ex_deep", "Neuron_Inh", "Micro-PVM", "VLMC", "Oligo", "OPC", "Endo")
+arms <- rbind(expand.grid(source = astro_types, target = partners, stringsAsFactors = FALSE),
+              expand.grid(source = partners, target = astro_types, stringsAsFactors = FALSE))
+
+pairs <- list()
+for (a in seq_len(nrow(arms))) {
+  S <- arms$source[a]
+  T <- arms$target[a]
+  if (is.null(node_de[[S]]) || is.null(node_de[[T]])) next
+  for (i in seq_len(nrow(lr_db))) {
+    lig <- strongest(subunits(lr_db$ligand[i]), S)
+    rec <- strongest(subunits(lr_db$receptor[i]), T)
+    if (is.null(lig) || is.null(rec)) next
+    pairs[[length(pairs) + 1]] <- data.frame(
+      source = S, target = T, astro_subtype = ifelse(S %in% astro_types, S, T),
+      ligand = lr_db$ligand[i], receptor = lr_db$receptor[i], pathway = lr_db$pathway_name[i],
+      ligand_logFC = lig$logFC, ligand_p = lig$PValue, receptor_logFC = rec$logFC, receptor_p = rec$PValue,
+      pair_p = max(lig$PValue, rec$PValue), concordant = sign(lig$logFC) == sign(rec$logFC),
+      direction = ifelse(lig$logFC > 0, "up_SCZ", "up_CON"))
+  }
+}
+lr_test <- bind_rows(pairs) %>%
+  group_by(astro_subtype) %>% mutate(pair_FDR_withinSubtype = p.adjust(pair_p, method = "BH")) %>% ungroup() %>%
+  mutate(pair_FDR_global = p.adjust(pair_p, method = "BH"),
+         confirmed = pair_FDR_withinSubtype < 0.05 & concordant)
+write.csv(lr_test, file.path(out_dir, "panAstro_LR_pseudobulk_confirmatory.csv"), row.names = FALSE)
+sum(lr_test$confirmed)
 ```
 
-```{r}
-gg1 <- rankNet(cellchat, mode = "comparison", measure = "weight", sources.use = NULL, targets.use = NULL, stacked = T, do.stat = TRUE, color.use = c("#264b26", "#892cc4"))
-gg2 <- rankNet(cellchat, mode = "comparison", measure = "weight", sources.use = NULL, targets.use = NULL, stacked = F, do.stat = TRUE, color.use = c("#264b26", "#892cc4"))
+## 5. Ligand–receptor pairs of ILA and of microglia (Fig. 5h, i)
 
-gg1 + gg2
+The focal cell type as sender and as receiver, partners restricted to the six niche types. Per pair: the larger CellChat
+probability of the two diagnoses (dot size) and SCZ − CON (fill, capped at ±0.05). Left out: four CellChatDB pairs whose cited
+paper does not support the interaction, homophilic pairs (ligand = receptor, which give mirror-image directions) and the
+glutamate constructs ("Glu-…"). Pairs are ranked by |SCZ − CON|, keeping the strongest receptor per ligand; top 16.
+There is no significance ring on these dot plots: CellChat only reports pairs that pass its own permutation test.
 
-ggsave("information_flow_SCZ.png", width = 6, height = 3.5, dpi = 450)
+```{r lr-dotplots}
+lr_pairs <- read.csv(file.path(out_dir, "L1_all_LR_per_condition.csv"))
+lr_pairs$lr <- gsub(" - ", "-", lr_pairs$interaction_name_2)
+miscurated <- c("NTN4-NTRK2", "APP-(TREM2+TYROBP)", "APP-CD74", "APP-SORL1")
 
+focal_pairs <- function(focal) {
+  lr_pairs %>%
+    filter(source %in% niche, target %in% niche, source == focal | target == focal) %>%
+    mutate(direction = ifelse(source == focal, "sender", "receiver"),
+           partner   = ifelse(source == focal, target, source)) %>%
+    group_by(direction, partner, lr, ligand, receptor, dataset) %>%
+    summarise(prob = max(prob), .groups = "drop") %>%
+    pivot_wider(names_from = dataset, values_from = prob, values_fill = 0) %>%
+    mutate(delta = SCZ - CON, prob_max = pmax(CON, SCZ)) %>%
+    filter(!lr %in% miscurated, ligand != receptor, !grepl("^Glu-", lr))
+}
+
+top_pairs <- function(d) {
+  d %>%
+    group_by(lr, ligand) %>% summarise(s = max(abs(delta)), .groups = "drop") %>%
+    arrange(desc(s)) %>% group_by(ligand) %>% slice_head(n = 1) %>% ungroup() %>%
+    arrange(desc(s)) %>% slice_head(n = 16) %>% pull(lr)
+}
+
+dotplot <- function(d) {
+  top <- top_pairs(d)
+  ggplot(filter(d, lr %in% top), aes(factor(lr, levels = rev(top)), partner)) +
+    geom_point(aes(size = prob_max, fill = pmax(pmin(delta, 0.05), -0.05)), shape = 21) +
+    facet_grid(direction ~ ., scales = "free_y", space = "free_y") +
+    scale_fill_gradient2(limits = c(-0.05, 0.05), name = "SCZ - CON") +
+    theme(axis.text.x = element_text(angle = 90, hjust = 1))
+}
+
+ila_pairs   <- focal_pairs("L1")
+micro_pairs <- focal_pairs("Micro-PVM")
+dotplot(ila_pairs)                                                                     # Fig. 5h
+dotplot(micro_pairs)                                                                   # Fig. 5i
 ```
 
-```{r}
+## 6. SCZ genetic risk in reactivity triggers vs programme effectors (Fig. 6b)
 
-library(ComplexHeatmap)
-pathway.union <- union(object.list$CON@netP$pathways, object.list$SCZ@netP$pathways)
-ht1 = netAnalysis_signalingRole_heatmap(object.list$CON, pattern = "outgoing", signaling = pathway.union, title = "CON", width = 5, height = 6)
-ht2 = netAnalysis_signalingRole_heatmap(object.list$SCZ, pattern = "outgoing", signaling = pathway.union, title = "SCZ", width = 5, height = 6)
-draw(ht1 + ht2, ht_gap = unit(0.5, "cm"))
+MAGMA gene Z (PGC3 SCZ; GWAS notebook) for complement/TNF trigger genes, chosen before looking, and for the 20 genes of the
+reactive-astrocyte programme. The two sets do not overlap (C3 belongs to the programme). Dashed line: Bonferroni over all genes.
+
+```{r triggers}
+reactive_20 <- c("GFAP", "VIM", "SERPINA3", "CD44", "CHI3L1", "CHI3L2", "C3", "TIMP1", "CP", "OSMR",
+                 "STC1", "CXCL14", "IFI6", "AQP1", "AQP4", "TNC", "HSPB1", "A2M", "GBP2", "EMP1")
+triggers <- c("C4A", "C4B", "C2", "CFB", "TNF",             # extended MHC, one LD block
+              "CSMD1", "SERPING1", "CFH",                   # complement regulators
+              "C1QA", "C1QB", "C1QC", "CR1",                # cascade core
+              "TNFRSF1A", "IL1R1")                          # receptors of the challenge cytokines
+
+magma   <- fread(file.path(gwas_dir, "scz.genes.out"))
+symbols <- fread(file.path(gwas_dir, "symbol_entrez.csv"))
+magma   <- merge(magma, symbols, by.x = "GENE", by.y = "entrez")
+genome_wide_z <- qnorm(1 - 0.05 / nrow(magma))
+
+risk <- magma[symbol %in% c(triggers, reactive_20),
+              .(gene = symbol, z = ZSTAT, p = P, class = ifelse(symbol %in% triggers, "trigger", "effector"))]
+risk <- risk[order(class != "trigger", -z)]                 # triggers left, effectors right
+
+ggplot(risk, aes(factor(gene, levels = gene), z, colour = class)) + geom_point() +
+  geom_segment(aes(xend = gene, y = 0, yend = z)) + geom_hline(yintercept = genome_wide_z, linetype = 2)   # Fig. 6b
 ```
 
-```{r}
-ht1 = netAnalysis_signalingRole_heatmap(object.list$CON, pattern = "incoming", signaling = pathway.union, title = names(object.list)[i], width = 5, height = 6, color.heatmap = "GnBu")
-ht2 = netAnalysis_signalingRole_heatmap(object.list[[i+1]], pattern = "incoming", signaling = pathway.union, title = names(object.list)[i+1], width = 5, height = 6, color.heatmap = "GnBu")
-draw(ht1 + ht2, ht_gap = unit(0.5, "cm"))
-```
-```{r}
-
-png("OVERALL_SIGNALLING_CON_SCZ.png", width = 3000, height = 2400, res = 500)
-
-ht1 = netAnalysis_signalingRole_heatmap(object.list$CON, pattern = "all", signaling = pathway.union, title = "CON", width = 4, height = 9, color.heatmap = "OrRd")
-ht2 = netAnalysis_signalingRole_heatmap(object.list$SCZ, pattern = "all", signaling = pathway.union, title = "SCZ", width = 4, height = 9, color.heatmap = "OrRd")
-draw(ht1 + ht2, padding = unit(0.5, "cm"))
-
-dev.off()
-```
-
-
-```{r}
-netVisual_bubble(cellchat, sources.use = 5, targets.use = c(1:10),  comparison = c(1, 2), angle.x = 45, )
-
-```
-
-```{r}
-gg1 <- netVisual_bubble(cellchat, sources.use = 5, targets.use = c(1,2,3,5,6),  comparison = c(1, 2), max.dataset = 2, title.name = "Increased signaling in SCZ", angle.x = 45, remove.isolate = T, font.size = 8,font.size.title = 10, thresh = 0.01, n.colors = 11) 
-
-gg2 <- netVisual_bubble(cellchat, sources.use = 3, targets.use = c(1,2,3,5,6),  comparison = c(1, 2), max.dataset = 2, title.name = "Increased signaling in SCZ", angle.x = 45, remove.isolate = T, font.size = 8,font.size.title = 10, thresh = 0.01, n.colors = 11) 
-
-gg3 <- netVisual_bubble(cellchat, sources.use = 1, targets.use = c(1,2,3,5,6),  comparison = c(1, 2), max.dataset = 2, title.name = "Increased signaling in SCZ", angle.x = 45, remove.isolate = T, font.size = 8,font.size.title = 10, thresh = 0.01, n.colors = 11) 
-
-gg4 <- netVisual_bubble(cellchat, sources.use = 2, targets.use = c(1,2,3,5,6),  comparison = c(1, 2), max.dataset = 2, title.name = "Increased signaling in SCZ", angle.x = 45, remove.isolate = T, font.size = 8,font.size.title = 10, thresh = 0.01, n.colors = 11) 
-
-
-gg1
-
-
-ggsave("L_R_COn_SCZ.png", width = 4 , height = 5)
-ggsave("Aggregated_Cell-Cell_communication_COn_SCZ.eps", width = 7 , height = 2.8)
-```
-
-```{r}
-# define a positive dataset, i.e., the dataset with positive fold change against the other dataset
-pos.dataset = "SCZ"
-# define a char name used for storing the results of differential expression analysis
-features.name = paste0(pos.dataset, ".merged")
-
-# perform differential expression analysis 
-# Of note, compared to CellChat version < v2, CellChat v2 now performs an ultra-fast Wilcoxon test using the presto package, which gives smaller values of logFC. Thus we here set a smaller value of thresh.fc compared to the original one (thresh.fc = 0.1). Users can also provide a vector and dataframe of customized DEGs by modifying the cellchat@var.features$LS.merged and cellchat@var.features$LS.merged.info. 
-
-cellchat <- identifyOverExpressedGenes(cellchat, group.dataset = "datasets", pos.dataset = pos.dataset, features.name = features.name, only.pos = FALSE, thresh.pc = 0.1, thresh.fc = 0.05,thresh.p = 0.05, group.DE.combined = FALSE) 
-#> Use the joint cell labels from the merged CellChat object
-
-# map the results of differential expression analysis onto the inferred cell-cell communications to easily manage/subset the ligand-receptor pairs of interest
-net <- netMappingDEG(cellchat, features.name = features.name, variable.all = TRUE)
-# extract the ligand-receptor pairs with upregulated ligands in LS
-net.up <- subsetCommunication(cellchat, net = net, datasets = "SCZ",ligand.logFC = 0.05, receptor.logFC = NULL)
-# extract the ligand-receptor pairs with upregulated ligands and upregulated receptors in NL, i.e.,downregulated in LS
-net.down <- subsetCommunication(cellchat, net = net, datasets = "CON",ligand.logFC = -0.05, receptor.logFC = NULL)#no significant were found
-
-```
-```{r}
-gene.up <- extractGeneSubsetFromPair(net.up, cellchat)
-pairLR.use.up = net.up[, "interaction_name", drop = F]
-
-gg1 <- netVisual_bubble(cellchat, sources.use = 5, targets.use = c(1,2,3,5,6),  comparison = c(1, 2),  title.name = "", angle.x = 45, remove.isolate = T, font.size = 8,font.size.title = 10, thresh = 0.01, n.colors = 11,pairLR.use = pairLR.use.up, show.legend = TRUE, color.text.use = FALSE ) 
-
-gg2 <- netVisual_bubble(cellchat, sources.use = 3, targets.use = c(1,2,3,5,6),  comparison = c(1, 2),  title.name = "", angle.x = 45, remove.isolate = T, font.size = 8,font.size.title = 10, thresh = 0.01, n.colors = 11,pairLR.use = pairLR.use.up, show.legend = FALSE, color.text.use = FALSE) 
-
-gg3 <- netVisual_bubble(cellchat, sources.use = 1, targets.use = c(1,2,3,5,6),  comparison = c(1, 2),  title.name = "", angle.x = 45, remove.isolate = T, font.size = 8,font.size.title = 10, thresh = 0.01, n.colors = 11,pairLR.use = pairLR.use.up, show.legend = FALSE, color.text.use = FALSE) 
-
-gg4 <- netVisual_bubble(cellchat, sources.use = 2, targets.use = c(1,2,3,5,6),  comparison = c(1, 2),  title.name = "", angle.x = 45, remove.isolate = T, font.size = 8,font.size.title = 10, thresh = 0.01, n.colors = 11,pairLR.use = pairLR.use.up, color.text.use = FALSE ) 
-
-
-
-(gg1+gg2)/(gg3+gg4)+ plot_layout(guides = 'collect')
-
-ggsave("L2_5_WM_L_R_COn_SCZ.png", width = 7.5 , height = 6.5,units = "in", dpi = 450)
-ggsave("L2_5_WM_L_R_COn_SCZ.eps", width = 7.5 , height = 6.5,units = "in", dpi = 450)
-
-(gg2+gg3+gg4)+ plot_layout(guides = 'collect')
-
-ggsave("L2_5_WM_L_R_COn_SCZ_3.png", width = 8.5 , height = 4.5,units = "in", dpi = 450)
-ggsave("L2_5_WM_L_R_COn_SCZ_3.eps", width = 8.5 , height = 4.5,units = "in", dpi = 450)
-
-gg1+ plot_layout(guides = 'collect')
-
-ggsave("L1_L_R_COn_SCZ.png", width = 4 , height = 4.5,units = "in", dpi = 450)
-ggsave("L1_L_R_COn_SCZ.eps", width = 4, height = 4.5,units = "in", dpi = 450)
-
-
-
-```
-```{r}
-netVisual_aggregate(cellchat_CON, signaling = "PTN", layout = "spatial", edge.width.max = 1, alpha.image = 0.1, vertex.weight = "incoming", vertex.size.max = 0.5, vertex.label.cex = 0, sample.use =c("CON_40"), thresh = 0.05, show.legend = FALSE, point.size = 1.5)
-
-ggsave("PTN_signalling_spatial_CON.png", width = 4 , height = 3)
-
-netVisual_aggregate(cellchat_SCZ, signaling = "PTN", layout = "spatial", edge.width.max = 1, alpha.image = 0.1, vertex.weight = "incoming", vertex.size.max = 0.5, vertex.label.cex = 0, sample.use =c("SCZ_47"),signaling.name = "", thresh = 0.05, show.legend = FALSE, point.size = 1.5)
-
-ggsave("PTN_signalling_spatial_SCZ.png", width = 4 , height = 3)
-
-
-netAnalysis_contribution(cellchat_SCZ, signaling = "PTN")
-
-spatialFeaturePlot(cellchat_SCZ, pairLR.use = "PTN_PTPRZ1", sample.use = "SCZ_47", point.size = 1, do.binary = TRUE, cutoff = 0.1, enriched.only = F, color.heatmap = "Reds", direction = 1)
-
-ggsave("PTN_signalling_mainLRcontributor_spatial_SCZ.png", width = 3.5 , height = 3)
-
-
-spatialFeaturePlot(cellchat_CON, pairLR.use = "PTN_PTPRZ1", sample.use = "CON_40", point.size =1, do.binary = TRUE, cutoff = 0.1, enriched.only = F, color.heatmap = "Reds", direction = 1)
-
-ggsave("PTN_signalling_mainLRcontributor_spatial_CON.png", width = 3.5 , height = 3)
-
-
-netAnalysis_contribution(cellchat_SCZ, signaling = "PSAP")
-
-spatialFeaturePlot(cellchat_SCZ, pairLR.use = "PSAP_GPR37L1", sample.use = "SCZ_47", point.size = 1, do.binary = TRUE, cutoff = 0.1, enriched.only = F, color.heatmap = "Reds", direction = 1)
-
-ggsave("PSAP_signalling_mainLRcontributor_spatial_SCZ.png", width = 3.5 , height = 3)
-
-
-spatialFeaturePlot(cellchat_CON, pairLR.use = "PSAP_GPR37L1", sample.use = "CON_40", point.size =1, do.binary = TRUE, cutoff = 0.1, enriched.only = F, color.heatmap = "Reds", direction = 1)
-
-ggsave("PSAP_signalling_mainLRcontributor_spatial_CON.png", width = 3.5 , height = 3)
-
-netAnalysis_contribution(cellchat_SCZ, signaling = "PSAP")
-
-spatialFeaturePlot(cellchat_SCZ, pairLR.use = "PSAP_GPR37L1", sample.use = "SCZ_47", point.size = 1, do.binary = TRUE, cutoff = 0.1, enriched.only = F, color.heatmap = "Reds", direction = 1)
-
-ggsave("PSAP_signalling_mainLRcontributor_spatial_SCZ.png", width = 3.5 , height = 3)
-
-
-spatialFeaturePlot(cellchat_CON, pairLR.use = "PSAP_GPR37L1", sample.use = "CON_40", point.size =1, do.binary = TRUE, cutoff = 0.1, enriched.only = F, color.heatmap = "Reds", direction = 1)
-
-ggsave("PSAP_signalling_mainLRcontributor_spatial_CON.png", width = 3.5 , height = 3)
-
-
-netAnalysis_contribution(cellchat_SCZ, signaling = "CypA")
-
-spatialFeaturePlot(cellchat_SCZ, pairLR.use = "PPIA_BSG", sample.use = "SCZ_47", point.size = 1, do.binary = TRUE, cutoff = 0.1, enriched.only = F, color.heatmap = "Reds", direction = 1)
-
-ggsave("CypA_signalling_mainLRcontributor_spatial_SCZ.png", width = 3.5 , height = 3)
-
-
-spatialFeaturePlot(cellchat_CON, pairLR.use = "PPIA_BSG", sample.use = "CON_40", point.size =1, do.binary = TRUE, cutoff = 0.1, enriched.only = F, color.heatmap = "Reds", direction = 1)
-
-ggsave("CypA_signalling_mainLRcontributor_spatial_CON.png", width = 3.5 , height = 3)
-
-
-netAnalysis_contribution(cellchat_SCZ, signaling = "MIF")
-
-spatialFeaturePlot(cellchat_SCZ, pairLR.use = "MIF_CD74_CD44", sample.use = "SCZ_47", point.size = 1, do.binary = TRUE, cutoff = 0.1, enriched.only = F, color.heatmap = "Reds", direction = 1)
-
-ggsave("MIF_signalling_mainLRcontributor_spatial_SCZ.png", width = 3.5 , height = 3)
-
-
-spatialFeaturePlot(cellchat_CON, pairLR.use = "MIF_CD74_CD44", sample.use = "CON_40", point.size =1, do.binary = TRUE, cutoff = 0.1, enriched.only = F, color.heatmap = "Reds", direction = 1)
-
-netAnalysis_contribution(cellchat_SCZ, signaling = "SPP1")
-
-ggsave("SPP1_signalling_mainLRcontributor_spatial_CON.png", width = 3.5 , height = 3)
-
-
-spatialFeaturePlot(cellchat_SCZ, pairLR.use = "SPP1_CD44", sample.use = "SCZ_47", point.size = 1, do.binary = TRUE, cutoff = 0.1, enriched.only = F, color.heatmap = "Reds", direction = 1)
-
-ggsave("SPP1_signalling_mainLRcontributor_spatial_SCZ.png", width = 3.5 , height = 3)
-
-
-spatialFeaturePlot(cellchat_CON, pairLR.use = "SPP1_CD44", sample.use = "CON_40", point.size =1, do.binary = TRUE, cutoff = 0.1, enriched.only = F, color.heatmap = "Reds", direction = 1)
-
-ggsave("SPP1_signalling_mainLRcontributor_spatial_CON.png", width = 3.5 , height = 3)
-
-
-
-
-png("CypA_netVisual_spatial_CON.png", width = 1000, height = 1000, res = 250)
-netVisual_individual(cellchat_CON, signaling = "CypA", pairLR.use = "PPIA_BSG", layout = "circle")
-dev.off()
-
-
-png("CypA_netVisual_spatial_SCZ.png", width = 1000, height = 1000, res = 250)
-netVisual_individual(cellchat_SCZ, signaling = "CypA", pairLR.use = "PPIA_BSG", layout = "circle")
-dev.off()
-
-png("PTN_netVisual_spatial_CON.png", width = 1000, height = 1000, res = 250)
-
-netVisual_individual(cellchat_CON, signaling = "PTN", pairLR.use = "PTN_PTPRZ1", layout = "circle")
-dev.off()
-
-png("PTN_netVisual_spatial_SCZ.png", width = 1000, height = 1000, res = 250)
-
-netVisual_individual(cellchat_SCZ, signaling = "PTN", pairLR.use = "PTN_PTPRZ1", layout = "circle")
-dev.off()
-
-
-png("PSAP_netVisual_spatial_CON.png", width = 1000, height = 1000, res = 250)
-
-netVisual_individual(cellchat_CON, signaling = "PSAP", pairLR.use = "PSAP_GPR37L1", layout = "circle")
-dev.off()
-
-png("PSAP_netVisual_spatial_SCZ.png", width = 1000, height = 1000, res = 250)
-
-netVisual_individual(cellchat_SCZ, signaling = "PSAP", pairLR.use = "PSAP_GPR37L1", layout = "circle")
-dev.off()
-
-png("MIF_netVisual_spatial_CON.png", width = 1000, height = 1000, res = 250)
-
-netVisual_individual(cellchat_CON, signaling = "MIF", pairLR.use = "MIF_CD74_CD44", layout = "circle")
-dev.off()
-
-png("MIF_netVisual_spatial_SCZ.png", width = 1000, height = 1000, res = 250)
-
-netVisual_individual(cellchat_SCZ, signaling = "MIF", pairLR.use = "MIF_CD74_CD44", layout = "circle")
-dev.off()
-
-
-png("SPP1_netVisual_spatial_CON.png", width = 1000, height = 1000, res = 250)
-
-netVisual_individual(cellchat_CON, signaling = "SPP1", pairLR.use = "SPP1_CD44", layout = "circle")
-dev.off()
-
-png("SPP1_netVisual_spatial_SCZ.png", width = 1000, height = 1000, res = 250)
-
-netVisual_individual(cellchat_SCZ, signaling = "SPP1", pairLR.use = "SPP1_CD44", layout = "circle")
-dev.off()
-
-
+## 7. Inducer receptors in astrocyte subtypes, CON and SCZ (Fig. 6d)
+
+Per donor and subtype: mean log-normalised expression and % nuclei with ≥ 1 count; then the mean over donors with ≥ 20 nuclei
+of that subtype. Colour = per-gene z score across the 12 subtype × diagnosis cells.
+
+```{r receptors}
+# per donor x group: mean expression and % expressing; mean over donors with >= 20 nuclei
+donor_balanced <- function(expr, counts, group, donor, diagnosis) {
+  cells <- split(seq_along(donor), list(group, donor), drop = TRUE)
+  per_donor <- rbindlist(lapply(cells, function(i) data.table(
+    group = group[i[1]], Donor = donor[i[1]], Diagnosis = diagnosis[i[1]], gene = rownames(expr), n_nuclei = length(i),
+    mean_lognorm   = Matrix::rowMeans(expr[, i, drop = FALSE]),
+    pct_expressing = 100 * Matrix::rowMeans(counts[, i, drop = FALSE] > 0))))
+  per_donor[n_nuclei >= 20, .(donor_mean = mean(mean_lognorm), donor_sd = sd(mean_lognorm), pct_expressing = mean(pct_expressing),
+                              n_donors = .N, n_nuclei = sum(n_nuclei)), by = .(Diagnosis, group, gene)]
+}
+
+receptors <- c("TNFRSF1A", "TNFRSF1B", "IFNGR1", "IFNGR2", "C3AR1", "C5AR1", "TLR4", "CD14",
+               "TGFBR1", "TGFBR2", "TGFBR3", "IL1R1", "IL1RAP", "IL6ST", "OSMR", "LIFR")
+
+DefaultAssay(astro) <- "RNA"
+astro <- JoinLayers(astro, assay = "RNA")
+astro <- NormalizeData(astro)
+barcode <- sub("^[0-9]+[zc]_", "", colnames(astro))
+donor   <- sub("^.*?([0-9]+[cz])_.*$", "\\1", barcode)          # study code, e.g. 09z; "c" = CON, "z" = SCZ
+subtype <- sub("^L1$", "ILA", as.character(astro$Astro_Subtypes))
+
+astro_receptors <- donor_balanced(GetAssayData(astro, assay = "RNA", layer = "data")[receptors, ],
+                                  GetAssayData(astro, assay = "RNA", layer = "counts")[receptors, ],
+                                  subtype, donor, ifelse(grepl("c$", donor), "CON", "SCZ"))
+
+# C3AR1, C5AR1 and TNFRSF1B are in < 2 % of control nuclei in every subtype and are not shown
+astro_receptors <- astro_receptors[!gene %in% c("C3AR1", "C5AR1", "TNFRSF1B")]
+astro_receptors[, z := (donor_mean - mean(donor_mean)) / sd(donor_mean), by = gene]
+write.csv(astro_receptors, file.path(out_dir, "receptors_astro_subtypes_CON_SCZ.csv"), row.names = FALSE)
+
+ggplot(astro_receptors, aes(factor(group, levels = c("ILA", "GM_I", "GM_II", "GM_III", "GM_IV", "WM")), gene)) +
+  geom_point(aes(size = pct_expressing, fill = pmax(pmin(z, 1.5), -1.5)), shape = 21) +
+  facet_grid(~ Diagnosis) + scale_fill_gradient2() + labs(x = NULL)                     # Fig. 6d
 ```
 
+The SCZ vs CON tests for these receptors are the per-cell-type MAST and donor-pseudobulk results of the snRNA-seq file
+(Supplementary Table 5a) and the per-subtype MAST results of the astrocyte file (Supplementary Table 5d):
+
+```{r receptor-tests}
+receptor_genes <- c("TNFRSF1A", "TNFRSF1B", "IL1R1", "IL1RAP", "OSMR", "IL6ST", "LIFR", "IFNGR1", "IFNGR2", "IFNAR1",
+                    "NFKBIA", "NFKB1", "RELB", "TNFAIP3", "FGFR3", "TGFBR3", "CD44")
+celltype_mast <- merge(fread(file.path(sn_dir, "MAST_SCZvsCON_all.csv")),                      # sn_RNA_seq_analysis_DGE.Rmd, section 8
+                       fread(file.path(sn_dir, "pseudobulk_SCZvsCON_all.csv")), by = c("fine", "gene"), all.x = TRUE)   # section 9
+subtype_mast  <- fread("results/astrocytes/MAST_SCZvsCON_astro_subtypes.csv")                  # Astrocyte_subtypes.Rmd, section 7
+celltype_mast[fine %in% c("Astro", "Micro-PVM", "OPC", "Oligo") & gene %in% receptor_genes,
+              .(fine, gene, avg_log2FC, p_val_adj, pb_log2FC, pb_p)]
+subtype_mast[gene %in% receptor_genes, .(Astro_Subtypes, gene, log2FoldChange, padj)]
+```
+
+## 8. Inducer ligands and receptors across all cell types (Supplementary Table 9)
+
+Same donor-balanced recipe over the 17 fine cell types (low-confidence nuclei excluded), CON and SCZ separately.
+
+```{r celltypes}
+fine_types <- c("Astro", "Oligo", "OPC", "Micro-PVM", "Endo", "VLMC", "L2/3 IT", "L5 IT", "L5 ET/NP", "L6 CT", "L6 IT", "L6b",
+                "PVALB", "SST", "VIP", "LAMP5", "SNCG")
+ligands   <- c("TNF", "LTA", "IL1A", "IL1B", "IL6", "OSM", "LIF", "IFNG", "IFNB1", "C1QA", "C1QB", "C1QC", "C3", "C4A", "C4B",
+               "TNFSF10", "TGFB1", "TGFB2", "CSF1", "SPP1")
+receptors <- c("TNFRSF1A", "TNFRSF1B", "IL1R1", "IL1RAP", "IL6ST", "OSMR", "LIFR", "IFNGR1", "IFNGR2", "IFNAR1", "TLR4", "CD14",
+               "TGFBR1", "TGFBR2", "TGFBR3", "C3AR1", "C5AR1")
+genes <- intersect(c(ligands, receptors), rownames(atlas))
+
+annotation <- fread(fine_file)
+annotation <- annotation[match(colnames(atlas), annotation$barcode)]
+keep <- !annotation$lowconf & annotation$fine %in% fine_types
+
+celltype_lr <- donor_balanced(GetAssayData(atlas, assay = "RNA", layer = "data")[genes, keep],
+                              GetAssayData(atlas, assay = "RNA", layer = "counts")[genes, keep],
+                              annotation$fine[keep], annotation$Donor[keep], annotation$Diagnosis[keep])
+celltype_lr[, role := ifelse(gene %in% ligands, "ligand", "receptor")]
+write.csv(celltype_lr, file.path(out_dir, "ligand_receptor_celltypes.csv"), row.names = FALSE)
+```

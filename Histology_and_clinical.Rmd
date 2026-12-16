@@ -1,0 +1,352 @@
+---
+title: "Quantitative histology and clinical correlates: RNA-FISH, GFAP immunohistochemistry, chimeric mouse cortex and amyloid/tau"
+author: "J. Leon"
+output: html_document
+---
+
+Images were quantified in QuPath (cell and puncta detection, layer annotations). This file starts from the per-donor and
+per-animal measurement tables published with the paper as Source Data (one row per donor, animal or section, under study codes),
+so every section runs on a laptop from the downloaded workbooks.
+
+- RNA-FISH (VIM): 5 CON, 5 SCZ donors, one section each (Source Data Fig. 2, sheet `2e_VIM_puncta_density`).
+- GFAP immunohistochemistry: 13 CON, 17 SCZ cases, one section each (Source Data Fig. 5, `5cde_IHC_per_case`); clinical
+  variables for the SCZ cases (Source Data Extended Data Fig. 7, `ED7_histology_and_clinical`; Extended Data Fig. 6, `ED6_per_case`).
+- Chimeric mouse cortex (human iPSC-derived astrocytes, control line 1210B2 and 22q11.2-deletion line L25): one image per animal
+  (Source Data Fig. 6, `Fig6g_crossings` and `Fig6j_GFAP_puncta`).
+- Amyloid-β and AT8 (phospho-tau): 14 CON and 17 SCZ of this study, 3 AD and 3 non-AD cases of a reference cohort
+  (Source Data Extended Data Fig. 8, `ED8g_abeta_at8_burden`).
+
+Figures: Fig. 2e, 5c–e, 6g, 6j; Extended Data Fig. 6a–e, 7c, 7e, 7g, 8g.
+
+```{r setup}
+library(readxl)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+
+source_data_dir <- "source_data"             # the Source Data workbooks of the paper (Source_Data_Figure_2.xlsx, ...)
+out_dir         <- "results/histology"
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+
+read_sheet <- function(figure, sheet) {
+  read_excel(file.path(source_data_dir, paste0("Source_Data_", figure, ".xlsx")), sheet = sheet)
+}
+```
+
+## 1. VIM RNA-FISH puncta density, SCZ vs CON, per layer (Fig. 2e)
+
+VIM puncta per µm² of each annotated layer (L1, L2/3, L5/6, WM). L1 is 5 CON and 4 SCZ: the L1 annotation was not drawn on SCZ_09.
+Two-sided Welch's t-test per layer (Wilcoxon as a check), Benjamini–Hochberg across the four layers.
+
+```{r vim}
+vim <- read_sheet("Figure_2", "2e_VIM_puncta_density")     # Donor, dx, zone, density (VIM puncta per µm²)
+vim$Diagnosis <- factor(vim$dx, levels = c("CON", "SCZ"))
+vim$Layer     <- factor(vim$zone, levels = c("L1", "L2/3", "L5/6", "WM"))
+
+vim_stats <- vim %>%
+  group_by(Layer) %>%
+  summarise(n_CON    = sum(Diagnosis == "CON"),
+            n_SCZ    = sum(Diagnosis == "SCZ"),
+            fold     = mean(density[Diagnosis == "SCZ"]) / mean(density[Diagnosis == "CON"]),
+            p_welch  = t.test(density ~ Diagnosis)$p.value,
+            p_wilcox = wilcox.test(density ~ Diagnosis)$p.value) %>%
+  mutate(q_welch  = p.adjust(p_welch, "BH"),
+         q_wilcox = p.adjust(p_wilcox, "BH"))
+write.csv(vim_stats, file.path(out_dir, "Fig2e_VIM_puncta_stats.csv"), row.names = FALSE)
+
+# Fig. 2e
+ggplot(vim, aes(Layer, density, fill = Diagnosis)) +
+  stat_summary(fun = mean, geom = "col", position = position_dodge(0.8), width = 0.7) +
+  stat_summary(fun.data = mean_se, geom = "errorbar", position = position_dodge(0.8), width = 0.25) +
+  geom_point(position = position_dodge(0.8))
+```
+
+## 2. GFAP immunohistochemistry, SCZ vs CON (Fig. 5c–e)
+
+ILA (interlaminar astrocyte) processes per mm of pial surface, and GFAP⁺ cell density (per µm²) in the subpial band of L1 (L1sp,
+the top 100 µm), gray matter (GM) and white matter (WM). Two-sided exact Wilcoxon rank-sum test (cases with a missing value are dropped
+per measure); panel e repeats the test within each sex.
+
+```{r ihc}
+ihc <- read_sheet("Figure_5", "5cde_IHC_per_case")   # Donor, Diagnosis, Sex, Age, PMI, ILA_processes_per_mm, L1sp_GFAP_density, GM_GFAP_density, WM_GFAP_density
+ihc$Diagnosis <- factor(ihc$Diagnosis, levels = c("CON", "SCZ"))
+ihc$Sex       <- factor(ihc$Sex, levels = c("M", "F"))
+measures <- c("ILA_processes_per_mm", "L1sp_GFAP_density", "GM_GFAP_density", "WM_GFAP_density")
+
+ihc_long <- ihc %>%
+  pivot_longer(all_of(measures), names_to = "measure") %>%
+  filter(!is.na(value))
+
+exact_wilcox <- function(value, diagnosis) {
+  wilcox.test(value[diagnosis == "CON"], value[diagnosis == "SCZ"], exact = TRUE)$p.value
+}
+
+# Fig. 5c, d: all cases
+ihc_tests <- ihc_long %>%
+  group_by(measure) %>%
+  summarise(n_CON = sum(Diagnosis == "CON"), n_SCZ = sum(Diagnosis == "SCZ"),
+            mean_CON = mean(value[Diagnosis == "CON"]), mean_SCZ = mean(value[Diagnosis == "SCZ"]),
+            p_wilcox_exact = exact_wilcox(value, Diagnosis))
+
+# Fig. 5e: densities within each sex
+ihc_tests_by_sex <- ihc_long %>%
+  filter(measure != "ILA_processes_per_mm") %>%
+  group_by(measure, Sex) %>%
+  summarise(n_CON = sum(Diagnosis == "CON"), n_SCZ = sum(Diagnosis == "SCZ"),
+            p_wilcox_exact = exact_wilcox(value, Diagnosis), .groups = "drop")
+
+write.csv(ihc_tests, file.path(out_dir, "Fig5cd_IHC_wilcoxon.csv"), row.names = FALSE)
+write.csv(ihc_tests_by_sex, file.path(out_dir, "Fig5e_IHC_wilcoxon_by_sex.csv"), row.names = FALSE)
+
+densities <- filter(ihc_long, measure != "ILA_processes_per_mm")
+
+# Fig. 5c
+ggplot(filter(ihc_long, measure == "ILA_processes_per_mm"), aes(Diagnosis, value)) + stat_summary(fun = mean, geom = "col") +
+  stat_summary(fun.data = mean_se, geom = "errorbar", width = 0.2) + geom_jitter(width = 0.1)
+# Fig. 5d
+ggplot(densities, aes(Diagnosis, value)) + stat_summary(fun = mean, geom = "col") + geom_jitter(width = 0.1) + facet_wrap(~ measure, scales = "free_y")
+# Fig. 5e
+ggplot(densities, aes(Sex, value, fill = Diagnosis)) + stat_summary(fun = mean, geom = "col", position = "dodge") + facet_wrap(~ measure, scales = "free_y")
+```
+
+## 3. GFAP immunohistochemistry, covariate-adjusted models (Fig. 5c–e; Supplementary Table 3)
+
+Each contrast is re-tested with age, sex and PMI (within sex: age and PMI), on cases complete for the measure and the covariates:
+ordinary least squares, rank-transform ANCOVA (Conover–Iman: rank of the measure, same covariates) and a Freedman–Lane
+permutation test of the diagnosis term (10,000 permutations of the residuals of the covariates-only model).
+
+```{r ihc-adjusted}
+t_diagnosis <- function(X, y) {
+  fit <- lm.fit(X, y)
+  s2  <- sum(fit$residuals^2) / (nrow(X) - fit$rank)
+  j   <- match("DiagnosisSCZ", colnames(X))
+  se  <- sqrt(s2 * chol2inv(chol(crossprod(X)))[j, j])
+  unname(fit$coefficients[j] / se)
+}
+
+freedman_lane <- function(y, X_full, n_perm = 10000) {
+  X_reduced <- X_full[, colnames(X_full) != "DiagnosisSCZ", drop = FALSE]
+  reduced   <- lm.fit(X_reduced, y)
+  t_obs     <- t_diagnosis(X_full, y)
+  t_perm    <- replicate(n_perm, t_diagnosis(X_full, reduced$fitted.values + sample(reduced$residuals)))
+  (sum(abs(t_perm) >= abs(t_obs)) + 1) / (n_perm + 1)
+}
+
+adjusted_test <- function(data, measure, covariates, stratum) {
+  data <- as.data.frame(data)
+  data <- data[is.finite(data[[measure]]) & complete.cases(data[, covariates]), ]
+  if (min(table(data$Diagnosis)) < 3) return(NULL)                     # fewer than 3 cases per group: not tested
+  data$value <- data[[measure]]
+  data$value_rank <- rank(data$value)
+  formula <- as.formula(paste("value ~ Diagnosis +", paste(covariates, collapse = " + ")))
+  ols  <- summary(lm(formula, data))$coefficients
+  rank_ancova <- summary(lm(update(formula, value_rank ~ .), data))$coefficients
+  data.frame(measure, stratum, n_CON = sum(data$Diagnosis == "CON"), n_SCZ = sum(data$Diagnosis == "SCZ"),
+             beta_OLS = ols["DiagnosisSCZ", 1], p_OLS = ols["DiagnosisSCZ", 4],
+             p_rank_ANCOVA = rank_ancova["DiagnosisSCZ", 4],
+             p_Freedman_Lane = freedman_lane(data$value, model.matrix(formula, data)))
+}
+
+set.seed(20260912)
+adjusted <- list()
+for (measure in measures) {
+  adjusted[[length(adjusted) + 1]] <- adjusted_test(ihc, measure, c("Age", "Sex", "PMI"), "all")
+}
+for (measure in setdiff(measures, "ILA_processes_per_mm")) {
+  for (sex in c("M", "F")) {
+    adjusted[[length(adjusted) + 1]] <- adjusted_test(ihc[ihc$Sex == sex, ], measure, c("Age", "PMI"), sex)
+  }
+}
+adjusted <- bind_rows(adjusted)
+write.csv(adjusted, file.path(out_dir, "Fig5_IHC_adjusted_models.csv"), row.names = FALSE)
+```
+
+## 4. Chimeric cortex: L1–L2/3 crossings by engrafted human astrocytes (Fig. 6g)
+
+Engrafted human astrocytes (STEM123⁺ hNA⁺) and GFAP⁺ processes crossing the L1–L2/3 border, one image per animal; untreated and
+PBS animals pooled. Pearson r of crossings with engraftment; Welch's t-test on
+crossings per engrafted astrocyte; ANCOVA, crossings ~ engrafted astrocytes + line.
+
+```{r crossings}
+crossings <- read_sheet("Figure_6", "Fig6g_crossings")   # cell_line, genotype, arm, sex, engrafted_astrocytes, crossings_L1_L23
+crossings <- crossings %>%
+  filter(!is.na(engrafted_astrocytes), !is.na(crossings_L1_L23)) %>%
+  mutate(Genotype = factor(genotype, levels = c("CON", "22q11.2")),
+         per_astrocyte = crossings_L1_L23 / pmax(engrafted_astrocytes, 1))
+
+r_pearson <- cor(crossings$engrafted_astrocytes, crossings$crossings_L1_L23)
+welch     <- t.test(per_astrocyte ~ Genotype, data = crossings)
+ancova    <- lm(crossings_L1_L23 ~ engrafted_astrocytes + Genotype, data = crossings)
+c(r_pearson = r_pearson, p_welch = welch$p.value)
+summary(ancova)$coefficients["Genotype22q11.2", ]
+
+# Fig. 6g
+ggplot(crossings, aes(engrafted_astrocytes, crossings_L1_L23, colour = Genotype)) + geom_point() + geom_smooth(method = "lm")
+```
+
+## 5. Chimeric cortex: human GFAP mRNA after TNF-α (Fig. 6j)
+
+Human GFAP mRNA puncta (RNAscope) in the L1 soma annotation per GFAP-protein-positive transplanted cell, one image per animal,
+7 days after PBS or TNF-α (250 µg/kg, i.p.). Images flagged by the experimenter as soma not in L1 are excluded
+(`included_in_Fig6j`). Two-way ANOVA (line × treatment), then Welch's t-test of TNF-α vs PBS within each line.
+
+```{r tnf}
+puncta <- read_sheet("Figure_6", "Fig6j_GFAP_puncta")   # cell_line, genotype, treatment, GFAP_puncta_per_cell, GFAP_positive_cells, included_in_Fig6j
+puncta <- puncta %>%
+  filter(included_in_Fig6j, !is.na(GFAP_puncta_per_cell)) %>%
+  mutate(Genotype  = factor(genotype, levels = c("CON", "22q11.2")),
+         Treatment = factor(treatment, levels = c("PBS", "TNFa")))
+
+summary(aov(GFAP_puncta_per_cell ~ Genotype * Treatment, data = puncta))
+
+for (line in c("CON", "22q11.2")) {
+  one_line <- filter(puncta, Genotype == line)
+  means <- tapply(one_line$GFAP_puncta_per_cell, one_line$Treatment, mean)
+  print(c(line = line, fold = means[["TNFa"]] / means[["PBS"]],
+          p_welch = t.test(GFAP_puncta_per_cell ~ Treatment, data = one_line)$p.value))
+}
+
+# Sensitivity (Supplementary Table 3): also drop images with fewer than 20 GFAP+ cells
+summary(aov(GFAP_puncta_per_cell ~ Genotype * Treatment, data = filter(puncta, GFAP_positive_cells >= 20)))
+
+# Fig. 6j
+ggplot(puncta, aes(Treatment, GFAP_puncta_per_cell)) + geom_jitter(width = 0.1) + stat_summary(fun.data = mean_se, colour = "black") + facet_wrap(~ Genotype)
+```
+
+## 6. GFAP measures against age, within each diagnosis (Extended Data Fig. 7c; Extended Data Fig. 6a–c)
+
+Same 30 cases as Fig. 5, with clinical variables. The ILA index is ILA processes per mm divided by GM GFAP⁺ cell density.
+Spearman ρ on complete pairs, 95 % confidence interval by Fisher z (s.e. = 1/√(n − 3)); fewer than 5 pairs: not tested.
+
+```{r age}
+clinical <- read_sheet("Extended_Data_Fig_7", "ED7_histology_and_clinical")
+# Donor, Diagnosis, sex, age, PMI, ILA_mm, GM_dens, WM_dens, L1sp_dens, ILA_index, onset (age at onset), duration (years)
+per_case <- read_sheet("Extended_Data_Fig_6", "ED6_per_case")
+# Donor, L1sp_int, GM_int, WM_int (GFAP intensity), GM_areapct (GFAP+ area % of GM), cpeq (antipsychotics, chlorpromazine-equivalent mg,
+# 3 months before death), dibs3, dibsev (DIBS total score, 3 months before death / ever)
+clinical <- left_join(clinical, select(per_case, Donor, L1sp_int, GM_int, WM_int, GM_areapct, cpeq, dibs3, dibsev), by = "Donor")
+
+spearman_ci <- function(x, y) {
+  ok <- !is.na(x) & !is.na(y)
+  n  <- sum(ok)
+  if (n < 5) return(data.frame(n = n, rho = NA, lower = NA, upper = NA, p = NA))
+  test <- suppressWarnings(cor.test(x[ok], y[ok], method = "spearman"))
+  rho  <- unname(test$estimate)
+  ci   <- tanh(atanh(rho) + c(-1, 1) * qnorm(0.975) / sqrt(n - 3))
+  data.frame(n = n, rho = rho, lower = ci[1], upper = ci[2], p = test$p.value)
+}
+
+age_long <- clinical %>%
+  pivot_longer(c(ILA_mm, GM_dens, ILA_index,                                # Extended Data Fig. 7c
+                 L1sp_dens, WM_dens,                                        # Extended Data Fig. 6a
+                 L1sp_int, GM_int, WM_int,                                  # Extended Data Fig. 6b
+                 GM_areapct), names_to = "measure")                         # Extended Data Fig. 6c
+age_cor <- age_long %>%
+  group_by(measure, Diagnosis) %>%
+  summarise(spearman_ci(age, value), .groups = "drop")
+write.csv(age_cor, file.path(out_dir, "EDFig6abc_7c_age_correlations.csv"), row.names = FALSE)
+
+# Extended Data Fig. 7c (and 6a-c with the other measures)
+ggplot(filter(age_long, measure %in% c("ILA_mm", "GM_dens", "ILA_index")), aes(age, value, colour = Diagnosis)) +
+  geom_point() + geom_smooth(method = "lm") + facet_wrap(~ measure, ncol = 1, scales = "free_y")
+```
+
+## 7. Illness duration in schizophrenia (Extended Data Fig. 7e, g)
+
+Duration = age at death − age at onset; 16 SCZ cases have a recorded onset. Spearman ρ with Fisher-z interval, and partial Spearman
+with age removed (ranks of the measure and of duration each regressed on the rank of age; Pearson correlation of the residuals, n − 2 df).
+Antipsychotic dose is tested against each measure in the same 16 cases.
+
+```{r duration}
+scz <- filter(clinical, Diagnosis == "SCZ", !is.na(duration))
+
+partial_spearman <- function(y, x, z) {
+  ok <- !is.na(y) & !is.na(x) & !is.na(z)
+  ry <- resid(lm(rank(y[ok]) ~ rank(z[ok])))
+  rx <- resid(lm(rank(x[ok]) ~ rank(z[ok])))
+  test <- cor.test(rx, ry, method = "pearson")
+  data.frame(rho_age_adjusted = unname(test$estimate), p_age_adjusted = test$p.value)
+}
+
+duration_cor <- list()
+for (measure in c("ILA_mm", "GM_dens", "L1sp_dens", "WM_dens")) {
+  duration_cor[[measure]] <- cbind(measure,
+                                   spearman_ci(scz$duration, scz[[measure]]),
+                                   partial_spearman(scz[[measure]], scz$duration, scz$age),
+                                   rho_antipsychotics = spearman_ci(scz$cpeq, scz[[measure]])$rho,
+                                   p_antipsychotics   = spearman_ci(scz$cpeq, scz[[measure]])$p)
+}
+duration_cor <- bind_rows(duration_cor)
+write.csv(duration_cor, file.path(out_dir, "EDFig7g_duration_correlations.csv"), row.names = FALSE)
+
+cor.test(scz$age, scz$duration, method = "spearman")    # age and duration are coupled
+
+# Extended Data Fig. 7e: each case from onset to death, ordered by duration
+scz$case_order <- rank(scz$duration, ties.method = "first")
+ggplot(scz) + geom_segment(aes(x = case_order, xend = case_order, y = onset, yend = age), linewidth = 3)
+# Extended Data Fig. 7g
+ggplot(pivot_longer(scz, c(ILA_mm, GM_dens, L1sp_dens, WM_dens), names_to = "measure"), aes(duration, value)) +
+  geom_point() + geom_smooth(method = "lm") + facet_wrap(~ measure, scales = "free_y")
+```
+
+## 8. Correlation matrices (Extended Data Fig. 6d, e)
+
+d: Spearman ρ among the four astrocyte measures within SCZ and within CON; Benjamini–Hochberg within each grid.
+e: Spearman ρ over nine variables on all cases, pairwise complete, unadjusted. The clinical variables exist only for SCZ, so
+clinical cells are SCZ-only while PMI and histology-versus-histology cells pool both groups.
+
+```{r matrices}
+astro_measures <- c("ILA_mm", "L1sp_dens", "GM_dens", "WM_dens")
+astro_pairs <- combn(astro_measures, 2, simplify = FALSE)
+
+within_dx <- list()
+for (dx in c("SCZ", "CON")) {
+  one_dx <- filter(clinical, Diagnosis == dx)
+  grid <- bind_rows(lapply(astro_pairs, function(v) cbind(var1 = v[1], var2 = v[2], spearman_ci(one_dx[[v[1]]], one_dx[[v[2]]]))))
+  grid$q <- p.adjust(grid$p, "BH")
+  within_dx[[dx]] <- cbind(Diagnosis = dx, grid)
+}
+within_dx <- bind_rows(within_dx)
+write.csv(within_dx, file.path(out_dir, "EDFig6d_within_diagnosis.csv"), row.names = FALSE)
+
+matrix_vars  <- c("onset", "PMI", "cpeq", "dibs3", "dibsev", astro_measures)
+matrix_pairs <- combn(matrix_vars, 2, simplify = FALSE)
+cor_matrix <- bind_rows(lapply(matrix_pairs, function(v) cbind(var1 = v[1], var2 = v[2], spearman_ci(clinical[[v[1]]], clinical[[v[2]]]))))
+write.csv(cor_matrix, file.path(out_dir, "EDFig6e_correlation_matrix.csv"), row.names = FALSE)
+
+# Extended Data Fig. 6d
+ggplot(within_dx, aes(var1, var2, fill = rho)) + geom_tile() + geom_text(aes(label = round(rho, 2))) + facet_wrap(~ Diagnosis)
+# Extended Data Fig. 6e
+ggplot(cor_matrix, aes(var1, var2, fill = rho)) + geom_tile() + geom_text(aes(label = paste0(round(rho, 2), "\nn=", n)))
+```
+
+## 9. Amyloid-β and phospho-tau (AT8) burden in gray matter (Extended Data Fig. 8g)
+
+Percentage of the gray-matter annotation that is immunoreactive, one section per case. The deposited table holds the quantified
+gray-matter sections only; the single AT8 value that measured exactly 0 is given as half the smallest non-zero AT8 value so that
+it can enter the log scale. Two cohorts, never pooled: SCZ vs CON, and AD vs its own non-AD control.
+Welch's t-test on log10 burden (Wilcoxon as a check).
+
+```{r abeta-tau}
+burden_long <- read_sheet("Extended_Data_Fig_8", "ED8g_abeta_at8_burden")   # Donor, Group (CON, SCZ, non-AD, AD), marker (Abeta, AT8), burden_pct_area
+burden_long <- filter(burden_long, !is.na(burden_pct_area))
+
+log_welch <- function(data, control, case) {
+  x <- data$burden_pct_area[data$Group == control]
+  y <- data$burden_pct_area[data$Group == case]
+  data.frame(comparison = paste(case, "vs", control), n_control = length(x), n_case = length(y),
+             fold = 10^(mean(log10(y)) - mean(log10(x))),
+             p_welch_log10 = t.test(log10(y), log10(x))$p.value,
+             p_wilcox = wilcox.test(x, y)$p.value)
+}
+
+burden_stats <- burden_long %>%
+  group_by(marker) %>%
+  reframe(bind_rows(log_welch(pick(everything()), "CON", "SCZ"),
+                    log_welch(pick(everything()), "non-AD", "AD")))
+write.csv(burden_stats, file.path(out_dir, "EDFig8g_abeta_AT8_stats.csv"), row.names = FALSE)
+
+# Extended Data Fig. 8g
+burden_long$Group <- factor(burden_long$Group, levels = c("CON", "SCZ", "non-AD", "AD"))
+ggplot(burden_long, aes(Group, burden_pct_area)) + geom_boxplot(outlier.shape = NA) + geom_jitter(width = 0.15) + scale_y_log10() + facet_wrap(~ marker)
+```

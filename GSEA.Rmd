@@ -1,0 +1,412 @@
+---
+title: "Gene-set enrichment (GSEA), SCZ vs CON: Visium domains, snRNA-seq cell types, astrocyte subtypes and inducer signatures"
+author: "J. Leon"
+output: html_document
+---
+
+Pre-ranked GSEA (fgsea) on the SCZ vs CON fold changes of the differential-expression files.
+Raw data and processed objects are on Synapse (syn61253365). Gene sets: MSigDB through the msigdbr package
+(GO:BP, Reactome, Hallmark), and published astrocyte stimulation signatures (section 5).
+
+Figures: Fig. 2c, 3g, 4d, 6c.
+
+```{r setup}
+library(EnsDb.Hsapiens.v86)    # loaded first: its select()/filter() must not hide dplyr's
+library(dplyr)
+library(tidyr)
+library(readr)
+library(purrr)
+library(stringr)
+library(data.table)
+library(fgsea)
+library(msigdbr)
+library(ggplot2)
+library(readxl)
+library(babelgene)
+library(edgeR)
+library(limma)
+
+visium_dir     <- "results/Visium"                     # per-domain MAST (column domain)
+snrna_dir      <- "results/snRNAseq"                   # per-cell-type MAST (column fine)
+subtype_dir    <- "results/astrocytes"                 # per-subtype MAST (Astrocyte_subtypes.Rmd)
+literature_dir <- "external/inducer"                   # supplementary tables of the papers in section 5
+out_dir        <- "results/GSEA"
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+```
+
+## 1. GO:BP and Reactome gene sets, without off-tissue terms (Fig. 2c, 4d)
+
+Terms are first found with 21 name patterns. A matched term is excluded when its name places the process in a tissue,
+organ or cell type outside the brain, or names a response to, or the metabolism of, an exogenous compound.
+Matched terms that only name a molecule class or a pathway (alcohol as a chemical class, phosphatidylethanolamine,
+N-acylethanolamines, epidermal growth factor signalling) stay in the test.
+
+```{r gene-sets}
+go_bp    <- msigdbr(species = "Homo sapiens", collection = "C5", subcollection = "BP")
+reactome <- msigdbr(species = "Homo sapiens", collection = "C2", subcollection = "CP:REACTOME")
+all_sets <- c(split(go_bp$gene_symbol, go_bp$gs_name), split(reactome$gene_symbol, reactome$gs_name))
+
+patterns <- c("KERATINOCYTE", "EPIDERM", "HAIR_FOLLICLE", "HAIR_CYCLE", "TOOTH", "ODONTOGENESIS", "AMELOBLAST", "LENS",
+              "CORNIF", "CARDIAC_MUSCLE", "CARDIAC_CHAMBER", "HEART_MORPHO", "B_CELL_ACTIV", "THYMO", "SPERMAT", "OOCYTE",
+              "OVULATION", "RETINA_LAYER", "PHOTORECEPTOR_CELL_DIFF", "ALCOHOL", "ETHANOL")
+off_tissue <- "KERATINOCYTE|EPIDERMIS|EPIDERMAL_CELL|HAIR_|TOOTH|ODONTOGENESIS|AMELOBLAST|LENS|CORNIF|CARDIAC|HEART|B_CELL|THYMOCYTE|SPERM|OOCYTE|OVULATION|RETINA|PHOTORECEPTOR"
+exogenous  <- "ETHANOL(?!AMINE)|INDOLE_3_METHANOL"
+
+matched  <- names(all_sets)[grepl(paste(patterns, collapse = "|"), names(all_sets), ignore.case = TRUE)]
+excluded <- matched[grepl(off_tissue, matched) | grepl(exogenous, matched, perl = TRUE)]
+write.csv(data.frame(term = excluded), file.path(out_dir, "gsea_excluded_terms.csv"), row.names = FALSE)
+
+brain_sets <- all_sets[!names(all_sets) %in% excluded]
+clean_name <- function(x) str_to_sentence(gsub("_", " ", sub("^(GOBP_|REACTOME_)", "", x)))
+```
+
+## 2. GSEA per Visium domain (Fig. 2c)
+
+Genes ranked by the per-domain avg_log2FC of the SCZ vs CON MAST test, without blood and ambient genes.
+minSize 15, maxSize 500, nPermSimple 100,000, seed 42 before each domain.
+
+```{r gsea-domains}
+domains <- c("L1", "L2/3", "L5", "L6", "WM", "Astro-GM", "VAC")
+blood_ambient <- c("HBB", "HBA1", "HBA2", "HBA", "HBD", "HBG1", "HBG2", "ALAS2", "TTR", "MTRNR2L8", "MTRNR2L12")
+
+visium_de <- read_csv(file.path(visium_dir, "MAST_SCZvsCON_all.csv")) %>%
+  filter(!is.na(avg_log2FC), !gene %in% blood_ambient)
+
+gsea_domains <- list()
+for (dom in domains) {
+  d <- visium_de %>% filter(domain == dom) %>% distinct(gene, avg_log2FC)
+  ranks <- sort(setNames(d$avg_log2FC, d$gene), decreasing = TRUE)
+  sets <- keep(brain_sets, ~ any(names(ranks) %in% .x))
+  set.seed(42)
+  res <- fgsea(pathways = sets, stats = ranks, minSize = 15, maxSize = 500, nPermSimple = 100000)
+  res$domain <- dom
+  gsea_domains[[dom]] <- res
+}
+gsea_domains <- bind_rows(gsea_domains) %>% mutate(pathway_clean = clean_name(pathway))
+gsea_domains$leadingEdge <- sapply(gsea_domains$leadingEdge, paste, collapse = ";")
+write_csv(gsea_domains, file.path(out_dir, "fgsea_Visium_domains.csv"))
+```
+
+The twelve terms drawn in Fig. 2c, in five themes:
+
+```{r fig2c}
+fig2c_terms <- tribble(~pathway_clean, ~theme,
+  "Respiratory electron transport",                         "Bioenergetic",
+  "Atp synthesis coupled electron transport",               "Bioenergetic",
+  "Acute inflammatory response",                            "Reactive / inflammatory",
+  "Interferon alpha beta signaling",                        "Reactive / inflammatory",
+  "Wound healing",                                          "Reactive / inflammatory",
+  "Extracellular matrix organization",                      "ECM remodeling",
+  "Degradation of the extracellular matrix",                "ECM remodeling",
+  "Ecm proteoglycans",                                      "ECM remodeling",
+  "Regulation of synapse structure or activity",            "Synaptic adhesion",
+  "Activation of kainate receptors upon glutamate binding", "Synaptic adhesion",
+  "Lipid metabolic process",                                "Lipid / cholesterol",
+  "Cholesterol biosynthesis",                               "Lipid / cholesterol")
+
+fig2c <- gsea_domains %>% inner_join(fig2c_terms, by = "pathway_clean") %>%
+  group_by(pathway_clean, domain) %>% slice_min(padj, n = 1, with_ties = FALSE) %>% ungroup()
+
+ggplot(fig2c, aes(factor(domain, levels = domains), pathway_clean, fill = NES, size = -log10(padj), alpha = padj < 0.05)) +
+  geom_point(shape = 21) + facet_grid(theme ~ ., scales = "free_y", space = "free")   # Fig. 2c
+```
+
+## 3. GSEA per snRNA-seq cell type (Fig. 3g)
+
+Genes ranked by the per-cell-type MAST avg_log2FC (`sn_RNA_seq_analysis_DGE.Rmd`, section 8). All GO:BP and Reactome sets,
+minSize 15, maxSize 500, fgsea default permutations, seed 12345 once before the loop.
+
+```{r gsea-celltypes}
+fine_types <- c("L2/3 IT", "L5 IT", "L5 ET/NP", "L6 CT", "L6 IT", "L6b", "PVALB", "SST", "VIP", "LAMP5", "SNCG",
+                "Astro", "Oligo", "OPC", "Micro-PVM", "Endo", "VLMC")
+snrna_de <- read_csv(file.path(snrna_dir, "MAST_SCZvsCON_all.csv"))
+
+set.seed(12345)
+gsea_types <- list()
+for (cell_type in intersect(fine_types, unique(snrna_de$fine))) {
+  d <- snrna_de %>% filter(fine == cell_type, is.finite(avg_log2FC))
+  ranks <- setNames(d$avg_log2FC, d$gene)
+  ranks <- ranks[!duplicated(names(ranks))]
+  if (length(ranks) < 100) next
+  res <- fgsea(pathways = all_sets, stats = sort(ranks), minSize = 15, maxSize = 500)
+  res$fine <- cell_type
+  gsea_types[[cell_type]] <- res
+}
+gsea_types <- bind_rows(gsea_types) %>% mutate(pathway_clean = clean_name(pathway))
+gsea_types$leadingEdge <- sapply(gsea_types$leadingEdge, paste, collapse = ";")
+write_csv(gsea_types, file.path(out_dir, "fgsea_snRNAseq_celltypes.csv"))
+```
+
+Fig. 3g draws the curated terms below in the 12 cell types used for DGE, and only terms significant (FDR < 0.05) in at least one of them.
+
+```{r fig3g}
+fig3g_terms <- bind_rows(
+  tibble(theme = "Synaptic", pathway_clean = c("Regulation of trans synaptic signaling", "Regulation of synaptic plasticity",
+    "Vesicle mediated transport in synapse", "Transmission across chemical synapses",
+    "Neurotransmitter receptors and postsynaptic signal transmission")),
+  tibble(theme = "Neuronal / axonal", pathway_clean = c("Neuronal system", "Axon development",
+    "Cell morphogenesis involved in neuron differentiation")),
+  tibble(theme = "Ion transport", pathway_clean = c("Ion transport by p type atpases", "Calcium ion transport",
+    "Metal ion transport", "Regulation of calcium ion transmembrane transport")),
+  tibble(theme = "Bioenergetic", pathway_clean = c("Oxidative phosphorylation", "Respiratory electron transport",
+    "Aerobic respiration and respiratory electron transport", "Mitochondrial electron transport nadh to ubiquinone")),
+  tibble(theme = "Reactive astrogliosis", pathway_clean = c("Gliogenesis", "Response to wounding", "Wound healing",
+    "Acute inflammatory response")),
+  tibble(theme = "Inflammation / complement", pathway_clean = c("Complement activation", "Cytokine signaling in immune system",
+    "Innate immune system", "Inflammatory response", "Immune effector process")),
+  tibble(theme = "Oligodendrocyte / myelin", pathway_clean = c("Oligodendrocyte differentiation", "Oligodendrocyte development",
+    "Ensheathment of neurons", "Myelin assembly", "Regulation of myelination")),
+  tibble(theme = "ECM / adhesion", pathway_clean = c("Extracellular matrix organization", "Non integrin membrane ecm interactions",
+    "External encapsulating structure organization", "Ecm proteoglycans", "Cell matrix adhesion")))
+
+dge_types <- setdiff(fine_types, c("VLMC", "Endo", "L5 ET/NP", "L6b", "SNCG"))
+
+fig3g <- gsea_types %>% filter(fine %in% dge_types) %>% inner_join(fig3g_terms, by = "pathway_clean") %>%
+  group_by(pathway_clean, fine) %>% slice_min(padj, n = 1, with_ties = FALSE) %>% ungroup() %>%
+  group_by(pathway_clean) %>% filter(any(padj < 0.05, na.rm = TRUE)) %>% ungroup()
+
+ggplot(fig3g, aes(factor(fine, levels = dge_types), pathway_clean, fill = NES, size = -log10(padj), alpha = padj < 0.05)) +
+  geom_point(shape = 21) + facet_grid(theme ~ ., scales = "free_y", space = "free")   # Fig. 3g
+```
+
+## 4. GSEA per astrocyte subtype (Fig. 4d)
+
+Genes ranked by the per-subtype MAST log2 fold change (`~ Diagnosis + Batch + Sex + Age + PMI + CDR`).
+GO:BP and Reactome without the off-tissue terms (section 1), minSize 15, maxSize 500, fgsea default permutations,
+seed 12345 once before the loop (subtypes in file-name order).
+
+```{r gsea-subtypes}
+subtypes <- c("GM_I", "GM_II", "GM_III", "GM_IV", "L1", "WM")
+
+set.seed(12345)
+gsea_subtypes <- list()
+for (subtype in subtypes) {
+  de <- filter(read_csv(file.path(subtype_dir, "MAST_SCZvsCON_astro_subtypes.csv")), Astro_Subtypes == subtype)
+  d <- de %>% filter(!is.na(log2FoldChange)) %>% distinct(gene, log2FoldChange)
+  ranks <- sort(setNames(d$log2FoldChange, d$gene), decreasing = TRUE)
+  sets <- keep(brain_sets, ~ any(names(ranks) %in% .x))
+  res <- fgsea(pathways = sets, stats = ranks, minSize = 15, maxSize = 500)
+  # FDR of 0 (or missing) is set to 1/1000 of the smallest non-zero FDR of that subtype
+  min_fdr <- min(res$padj[res$padj > 0], na.rm = TRUE) / 1000
+  res <- res %>% mutate(enrichment = if_else(NES > 0, "Up in SCZ", "Up in CON"),
+                        FDR = if_else(padj == 0 | is.na(padj), min_fdr, padj),
+                        minuslog10 = -log10(FDR),
+                        subtype = subtype)
+  gsea_subtypes[[subtype]] <- res
+}
+gsea_subtypes <- bind_rows(gsea_subtypes) %>% mutate(pathway_clean = clean_name(pathway))
+gsea_subtypes$leadingEdge <- sapply(gsea_subtypes$leadingEdge, paste, collapse = ";")
+write_csv(gsea_subtypes, file.path(out_dir, "fgsea_astrocyte_subtypes.csv"))
+```
+
+Fig. 4d draws, per subtype and direction, the five terms with the largest |NES| × −log10 FDR, after removing pathogen-response
+terms and keeping one term per family of redundant parent/child sets. L1 astrocytes are labelled ILA.
+
+```{r fig4d}
+pathogen <- "DENGUE|INFLUENZA|HIV_|VIRAL|VIRUS|INFECTION|BACTERI|PARASIT|MALARIA"
+families <- c(
+  "HSF1|HEAT_SHOCK|HEAT_STRESS|RESPONSE_TO_HEAT|TEMPERATURE_STIMULUS|ATTENUATION_PHASE|PROTEIN_FOLDING|PROTEIN_REFOLDING|MISFOLDED|TOPOLOGICALLY_INCORRECT|UNFOLDED_PROTEIN|CHAPERONE" = "heat shock",
+  "OXIDATIVE_PHOSPHORYLATION|RESPIRATORY_ELECTRON|ELECTRON_TRANSPORT|AEROBIC_RESPIRATION|ATP_SYNTHESIS|PROTON_TRANSMEMBRANE|CELLULAR_RESPIRATION|COMPLEX_I_BIOGENESIS|MITOCHONDRIAL_RESPIRATORY|NADH_DEHYDROGENASE" = "OXPHOS",
+  "RNA_SPLICING|MRNA_SPLICING|METABOLISM_OF_RNA|PRE_MRNA|MRNA_PROCESSING|SPLICEOSOME" = "RNA processing",
+  "DEVELOPMENTAL_CELL_LINEAGES" = "developmental lineages",
+  "RESPONSE_TO_WOUNDING|WOUND_HEALING" = "wounding",
+  "CELL_SUBSTRATE|CELL_MATRIX_ADHESION|FOCAL_ADHESION" = "substrate adhesion",
+  "SMALL_GTPASE" = "small GTPase")
+family_of <- function(pathway) {
+  family <- rep(NA_character_, length(pathway))
+  for (pattern in names(families)) family[is.na(family) & grepl(pattern, pathway)] <- families[[pattern]]
+  ifelse(is.na(family), pathway, family)
+}
+
+fig4d <- gsea_subtypes %>%
+  filter(!is.na(enrichment), !grepl(pathogen, pathway, ignore.case = TRUE)) %>%
+  mutate(family = family_of(pathway), score = abs(NES) * minuslog10) %>%
+  group_by(subtype, enrichment, family) %>% arrange(desc(score), .by_group = TRUE) %>% slice_head(n = 1) %>%
+  group_by(subtype, enrichment) %>% arrange(desc(score), .by_group = TRUE) %>% slice_head(n = 5) %>% ungroup() %>%
+  mutate(subtype = ifelse(subtype == "L1", "ILA", subtype))
+
+ggplot(fig4d, aes(NES, reorder(pathway_clean, NES), size = minuslog10, fill = enrichment)) +
+  geom_point(shape = 21) + facet_wrap(~ subtype, scales = "free_y")   # Fig. 4d
+```
+
+## 5. Inducer gene sets from published astrocyte stimulation experiments (Fig. 6c)
+
+Genes up in astrocytes after a single stimulus, taken from the papers' supplementary tables:
+Leng et al. 2022 (PMID 36303069; human iPSC astrocytes), Hasel et al. 2021 (PMID 34413515; rat astrocytes in vitro,
+mouse astrocytes after LPS in vivo) and Perriot et al. 2018 (PMID 30409508; human iPSC astrocytes, GEO GSE120411,
+re-analysed below). A set larger than 500 genes keeps its top 300 by fold change. Rat and mouse symbols are mapped to human.
+
+```{r perriot}
+# Perriot 2018: limma-trend on the hiPSC, non-serum samples, ~ donor + stimulation
+perriot_dir <- file.path(literature_dir, "perriot_geo")          # GEO series matrix (sm.txt) and per-sample counts (raw/)
+series <- readLines(file.path(perriot_dir, "sm.txt"))
+field <- function(key) strsplit(sub(paste0("^!Sample_", key, "\\t"), "", grep(paste0("^!Sample_", key), series, value = TRUE)), "\t")
+characteristics <- field("characteristics_ch1")
+samples <- data.frame(gsm   = gsub('"', "", field("geo_accession")[[1]]),
+                      title = gsub('"', "", field("title")[[1]]),
+                      donor = gsub('"|donor/origin: ', "", characteristics[[1]]),
+                      stim  = gsub('"|stimulation: ', "", characteristics[[2]]))
+count_files <- list.files(file.path(perriot_dir, "raw"), full.names = TRUE)
+names(count_files) <- sub("_.*", "", basename(count_files))
+counts <- sapply(samples$gsm, function(g) { d <- read.delim(count_files[[g]], check.names = FALSE); setNames(d[[2]], d[[1]]) })
+
+keep_samples <- grepl("hiPSC|Health donor|MS patient", samples$donor) & !grepl("^HA", samples$title) & samples$stim != "Fetal bovine serum"
+samples <- samples[keep_samples, ]
+counts  <- counts[, keep_samples]
+samples$stim  <- factor(make.names(samples$stim), levels = c("None", "TNFa", "IL.1b", "TNFa.IL.1b", "IL.6"))
+samples$donor <- factor(samples$donor)
+
+y <- DGEList(counts)
+y <- y[filterByExpr(y, group = samples$stim), , keep.lib.sizes = FALSE]
+y <- calcNormFactors(y)
+fit <- eBayes(lmFit(cpm(y, log = TRUE, prior.count = 3), model.matrix(~ donor + stim, samples)), trend = TRUE)
+symbols <- mapIds(EnsDb.Hsapiens.v86, keys = rownames(y), keytype = "GENEID", column = "SYMBOL")
+perriot <- function(coef) { tt <- topTable(fit, coef = coef, number = Inf, sort.by = "none"); tt$symbol <- symbols[rownames(tt)]; tt }
+```
+
+```{r literature-sets}
+# keep the genes in fold-change order; sets larger than 500 genes keep the top 300
+make_set <- function(genes, fc) {
+  d <- data.frame(gene = genes, fc = fc) %>% filter(!is.na(gene), gene != "") %>% arrange(desc(fc))
+  if (nrow(d) > 500) d <- head(d, 300)
+  unique(toupper(d$gene))
+}
+
+# rat/mouse -> human: same symbol when it is a babelgene ortholog or a human gene; otherwise the best-supported babelgene ortholog
+leng_t1 <- file.path(literature_dir, "Leng2022", "41593_2022_1180_MOESM3_ESM.xlsx")
+human_universe <- unlist(lapply(c("iAstrocytes", "TCW et al. astrocytes", "Li et al. astrocytes", "Krencik et al. astrocytes",
+                                  "Perriot et al.", "Barbar et al."), function(s) read_excel(leng_t1, sheet = s, .name_repair = "minimal")[[1]]))
+non_genes <- "^(H2-|RT1-|Gm[0-9]+$|LOC[0-9]+|MGC[0-9]+|AC[0-9]+\\.[0-9]+|AABR|RGD[0-9]+|NEWGENE|mt-|Mt-)|Rik[0-9]?$"
+to_human <- function(symbols, species) {
+  symbols <- unique(symbols[!is.na(symbols) & symbols != ""])
+  normal  <- ifelse(grepl("^[a-z0-9]+$", symbols), paste0(toupper(substr(symbols, 1, 1)), substr(symbols, 2, nchar(symbols))), symbols)
+  usable  <- !grepl(non_genes, normal)
+  orth    <- orthologs(genes = normal[usable], species = species, human = FALSE)
+  human   <- setNames(rep(NA_character_, length(symbols)), symbols)
+  for (i in which(usable)) {
+    candidates <- orth[orth$symbol == normal[i], ]
+    if (toupper(normal[i]) %in% c(candidates$human_symbol, human_universe)) human[i] <- toupper(normal[i])
+    else if (nrow(candidates) > 0) human[i] <- candidates$human_symbol[which.max(candidates$support_n)]
+  }
+  human
+}
+mapped_set <- function(symbols, fc, species) make_set(to_human(symbols, species)[symbols], fc)
+
+literature <- list()
+
+# Leng 2022, Supplementary Table 1 (iAstrocytes + IL-1a/TNF/C1q vs vehicle) and Table 4 (IRAS1 vs IRAS2 cells)
+leng <- read_excel(leng_t1, sheet = "iAstrocytes", .name_repair = "minimal")
+names(leng)[1] <- "gene"
+if ("log2FoldChange" %in% names(leng)) leng <- transmute(leng, gene, fc = as.numeric(log2FoldChange), padj = as.numeric(padj)) else
+  leng <- transmute(leng, gene, fc = as.numeric(logFC), padj = as.numeric(adj.P.Val))
+leng <- filter(leng, padj < 0.05, fc > 1)
+literature$Leng2022_ITC_iAstro <- make_set(leng$gene, leng$fc)
+iras <- read_excel(file.path(literature_dir, "Leng2022", "41593_2022_1180_MOESM6_ESM.xlsx"), sheet = "DEGs between IRAS2 vs. IRAS1")
+literature$Leng2022_IRAS1_vs_IRAS2_up <- with(filter(iras, avg_diff < 0, p_val_adj < 0.05), make_set(gene, -avg_diff))
+literature$Leng2022_IRAS2_vs_IRAS1_up <- with(filter(iras, avg_diff > 0, p_val_adj < 0.05), make_set(gene, avg_diff))
+
+# Perriot 2018, single-cytokine arms vs untreated: adj. P < 0.05 and logFC > 1
+tnf <- filter(perriot("stimTNFa"), !is.na(symbol), symbol != "", adj.P.Val < 0.05, logFC > 1)
+il1 <- filter(perriot("stimIL.1b"), !is.na(symbol), symbol != "", adj.P.Val < 0.05, logFC > 1)
+literature$Perriot2018_TNFa_hiPSC <- make_set(tnf$symbol, tnf$logFC)
+literature$Perriot2018_IL1b_hiPSC <- make_set(il1$symbol, il1$logFC)
+
+# Hasel 2021, Supplementary Table 7 (rat astrocytes, 24 h vs PBS): padj < 0.05 and log2FC >= 1
+hasel_t7 <- read_excel(file.path(literature_dir, "Hasel2021", "41593_2021_905_MOESM8_ESM.xlsx"), sheet = "FPKM_padj_l2f", .name_repair = "minimal")
+for (arm in c("Ifng", "Ifnb", "TIC")) {
+  l2fc <- suppressWarnings(as.numeric(hasel_t7[[paste0(arm, "_vs_Cnt_l2f")]]))
+  padj <- suppressWarnings(as.numeric(hasel_t7[[paste0(arm, "_vs_Cnt_padj")]]))
+  up   <- !is.na(l2fc) & !is.na(padj) & l2fc >= 1 & padj < 0.05
+  literature[[paste0("Hasel2021_", arm, "_ratAstro")]] <- mapped_set(hasel_t7$SYMBOL[up], l2fc[up], "rat")
+}
+
+# Hasel 2021, Supplementary Table 1 (mouse cortical astrocytes, LPS 24 h, female): log2FC >= 1, padj < 0.05, FPKM > 0.5
+hasel_t1 <- read_excel(file.path(literature_dir, "Hasel2021", "41593_2021_905_MOESM2_ESM.xlsx"), sheet = 2, .name_repair = "minimal")
+l2fc <- suppressWarnings(as.numeric(hasel_t1$l2f_24h_Female_LPS))
+padj <- suppressWarnings(as.numeric(hasel_t1$padj_24h_Female_LPS))
+fpkm <- suppressWarnings(as.numeric(hasel_t1$`24h_LPS_Female_avg`))
+up   <- !is.na(l2fc) & !is.na(padj) & l2fc >= 1 & padj < 0.05 & fpkm > 0.5
+literature$Hasel2021_LPS_invivo_24h <- mapped_set(hasel_t1$`Gene Name`[up], l2fc[up], "mouse")
+```
+
+## 6. Inducer-signature GSEA in astrocytes, astrocyte subtypes and microglia (Fig. 6c)
+
+Rankings: MAST log2 fold change of all astrocytes and of microglia (section 3 input) and of each astrocyte subtype
+(section 4 input); a gene listed twice gets its mean. 25 gene sets declared before testing; minSize 10, maxSize 600,
+eps 0, nPermSimple 10,000, seed 12345 before each ranking. P values are adjusted (Benjamini–Hochberg) across the sets within one ranking.
+
+```{r inducer-sets}
+msig <- msigdbr(species = "Homo sapiens")
+msig_set <- function(name) unique(msig$gene_symbol[msig$gs_name == name])
+
+# the 20 genes of the reactive-astrocyte programme (Fig. 2; Supplementary Table 7)
+programme <- c("GFAP", "VIM", "SERPINA3", "CD44", "CHI3L1", "CHI3L2", "C3", "TIMP1", "CP", "OSMR",
+               "STC1", "CXCL14", "IFI6", "AQP1", "AQP4", "TNC", "HSPB1", "A2M", "GBP2", "EMP1")
+
+# TNF-alpha core: TNF-alpha-alone genes minus IL-1beta-alone genes, Hallmark interferon genes and programme genes
+tnf_core <- setdiff(literature$Perriot2018_TNFa_hiPSC,
+                    c(literature$Perriot2018_IL1b_hiPSC, msig_set("HALLMARK_INTERFERON_GAMMA_RESPONSE"),
+                      msig_set("HALLMARK_INTERFERON_ALPHA_RESPONSE"), programme))
+
+inducer_sets <- list(
+  Perriot2018_TNFa_hiPSC       = literature$Perriot2018_TNFa_hiPSC,
+  TNFa_specific_strict         = tnf_core,
+  TNFa_NFkB_Hallmark           = msig_set("HALLMARK_TNFA_SIGNALING_VIA_NFKB"),
+  TNFa_NFkB_Hallmark_noHypoxia = setdiff(msig_set("HALLMARK_TNFA_SIGNALING_VIA_NFKB"), msig_set("HALLMARK_HYPOXIA")),
+  TNFR1_NFkB_Reactome          = msig_set("REACTOME_TNFR1_INDUCED_NF_KAPPA_B_SIGNALING_PATHWAY"),
+  Response_TNF_GOBP            = msig_set("GOBP_RESPONSE_TO_TUMOR_NECROSIS_FACTOR"),
+  IL1_signalling_Reactome      = msig_set("REACTOME_INTERLEUKIN_1_SIGNALING"),
+  Response_IL1_GOBP            = msig_set("GOBP_CELLULAR_RESPONSE_TO_INTERLEUKIN_1"),
+  Perriot2018_IL1b_hiPSC       = literature$Perriot2018_IL1b_hiPSC,
+  IFNg_response_Hallmark       = msig_set("HALLMARK_INTERFERON_GAMMA_RESPONSE"),
+  IFNg_signalling_Reactome     = msig_set("REACTOME_INTERFERON_GAMMA_SIGNALING"),
+  Hasel2021_Ifng_ratAstro      = literature$Hasel2021_Ifng_ratAstro,
+  IFNa_response_Hallmark       = msig_set("HALLMARK_INTERFERON_ALPHA_RESPONSE"),
+  IFNab_signalling_Reactome    = msig_set("REACTOME_INTERFERON_ALPHA_BETA_SIGNALING"),
+  Hasel2021_Ifnb_ratAstro      = literature$Hasel2021_Ifnb_ratAstro,
+  IL6_JAK_STAT3_Hallmark       = msig_set("HALLMARK_IL6_JAK_STAT3_SIGNALING"),
+  IL6_family_Reactome          = msig_set("REACTOME_INTERLEUKIN_6_FAMILY_SIGNALING"),
+  Complement_Hallmark          = msig_set("HALLMARK_COMPLEMENT"),
+  Complement_cascade_Reactome  = msig_set("REACTOME_COMPLEMENT_CASCADE"),
+  Leng2022_ITC_iAstro          = literature$Leng2022_ITC_iAstro,
+  Hasel2021_TIC_ratAstro       = literature$Hasel2021_TIC_ratAstro,
+  Leng2022_IRAS1_vs_IRAS2_up   = literature$Leng2022_IRAS1_vs_IRAS2_up,
+  Leng2022_IRAS2_vs_IRAS1_up   = literature$Leng2022_IRAS2_vs_IRAS1_up,
+  Hasel2021_LPS_invivo_24h     = literature$Hasel2021_LPS_invivo_24h,
+  TGFb_signalling_Hallmark     = msig_set("HALLMARK_TGF_BETA_SIGNALING"))
+```
+
+```{r inducer-gsea}
+# genes in alphabetical order first, so tied fold changes keep the order of the Supplementary Table 5 files
+rank_genes <- function(d, column) {
+  d <- as.data.table(d)[order(gene)][is.finite(get(column))][, .(v = mean(get(column))), by = gene]
+  sort(setNames(d$v, d$gene), decreasing = TRUE)
+}
+snrna_de <- fread(file.path(snrna_dir, "MAST_SCZvsCON_all.csv"))
+rankings <- list(`Micro-PVM` = rank_genes(snrna_de[fine == "Micro-PVM"], "avg_log2FC"),
+                 `All astro` = rank_genes(snrna_de[fine == "Astro"], "avg_log2FC"))
+for (subtype in subtypes) {
+  de <- fread(file.path(subtype_dir, "MAST_SCZvsCON_astro_subtypes.csv"))[Astro_Subtypes == subtype]
+  rankings[[ifelse(subtype == "L1", "ILA", subtype)]] <- rank_genes(de, "log2FoldChange")
+}
+
+gsea_inducers <- list()
+for (group in names(rankings)) {
+  set.seed(12345)
+  res <- fgsea(pathways = inducer_sets, stats = rankings[[group]], minSize = 10, maxSize = 600, eps = 0, nPermSimple = 10000)
+  res$group <- group
+  gsea_inducers[[group]] <- res
+}
+gsea_inducers <- bind_rows(gsea_inducers)
+gsea_inducers$leadingEdge <- sapply(gsea_inducers$leadingEdge, paste, collapse = ";")
+write_csv(gsea_inducers, file.path(out_dir, "fgsea_inducer_signatures.csv"))
+
+# the six sets drawn in Fig. 6c; an empty cell = fewer than 10 set genes in that ranking
+fig6c_sets <- c(TNFa_specific_strict = "TNF-alpha", TNFa_NFkB_Hallmark = "TNF-alpha", IFNg_response_Hallmark = "IFN-gamma",
+                Complement_Hallmark = "Complement", Hasel2021_LPS_invivo_24h = "LPS", TGFb_signalling_Hallmark = "TGF-beta")
+fig6c <- gsea_inducers %>% filter(pathway %in% names(fig6c_sets)) %>% mutate(family = fig6c_sets[pathway])
+
+ggplot(fig6c, aes(factor(group, levels = c("Micro-PVM", "All astro", "ILA", "GM_I", "GM_II", "GM_III", "GM_IV", "WM")), pathway,
+                  fill = NES, size = -log10(padj), alpha = padj < 0.05)) +
+  geom_point(shape = 21) + facet_grid(family ~ ., scales = "free_y", space = "free")   # Fig. 6c
+```

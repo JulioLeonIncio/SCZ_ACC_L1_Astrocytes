@@ -1,0 +1,13 @@
+# no data, tables, figures or objects in this repository
+*.rds
+*.h5
+*.h5ad
+*.csv
+*.tsv
+*.xlsx
+*.pdf
+*.png
+*.ai
+*.log
+.DS_Store
+.Rhistory

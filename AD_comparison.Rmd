@@ -1,0 +1,158 @@
+---
+title: "Schizophrenia versus Alzheimer's disease: astrocyte comparison"
+author: "J. Leon"
+output: html_document
+---
+
+Our ACC astrocyte results against the published Ruzicka et al. 2024 table and our re-analysis of the same cohort (SCZ), and the
+astrocyte DE tables of Mathys et al. 2019 and 2023 (Alzheimer's disease, AD).
+Our ACC data are on Synapse (syn61253365); the ACC tables used here are written by the other files of this repository.
+
+Figures: Extended Data Fig. 8a–e.
+
+```{r setup}
+library(Seurat)
+library(limma)
+library(edgeR)
+library(data.table)
+library(ggplot2)
+library(readxl)
+
+ruzicka_dir <- "external/Ruzicka2024"         # Ruzicka et al. 2024 Data S4 (published DE table)
+ad_dir      <- "external/Mathys"              # Mathys et al. 2019 and 2023 astrocyte DE tables; see README
+acc_dir     <- "results"                      # ACC tables and objects written by the other files
+out_dir     <- "results/replication"          # Ruzicka re-analysis tables (Replication_Ruzicka.Rmd) and the outputs of this file
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+
+reactive_20 <- c("GFAP", "VIM", "SERPINA3", "CD44", "CHI3L1", "CHI3L2", "C3", "TIMP1", "CP", "OSMR",
+                 "STC1", "CXCL14", "IFI6", "AQP1", "AQP4", "TNC", "HSPB1", "A2M", "GBP2", "EMP1")   # ACC reactive-astrocyte program (Fig. 2)
+```
+
+## 1. Astrocyte fold changes against SCZ and AD cohorts (Extended Data Fig. 8a)
+
+Our astrocyte MAST coefficient against the published Ruzicka table (Data S4, `Meta_logFC`), our re-analysis of that cohort (section 2), Mathys et al. 2019
+(individual-level model FC) and Mathys et al. 2023 (global-pathology contrast), on genes present in all five tables. Spearman ρ on our DE genes
+(adjusted P < 0.05) with Fisher 95 % CI; Δρ = mean ρ(SCZ) − mean ρ(AD), 2,000 bootstrap resamples of genes.
+
+```{r ed8a}
+acc_mast   <- fread(file.path(acc_dir, "snRNAseq/MAST_SCZvsCON_all.csv"))                       # sn_RNA_seq_analysis_DGE.Rmd
+ruzicka_de <- fread(file.path(out_dir, "ruzicka_pseudobulk_DE.csv"))                              # Replication_Ruzicka.Rmd
+m19 <- read_excel(file.path(ad_dir, "mathys2019_suppT2_celltype_DE.xlsx"), sheet = "Ast", skip = 2, col_names = FALSE)
+tables <- list(acc_mast[fine == "Astro", .(gene, ours = avg_log2FC, padj = p_val_adj)],
+               as.data.table(read_excel(file.path(ruzicka_dir, "Ruzicka2024_DataS4_DE.xlsx"), sheet = "Ast"))[, .(gene, Ruzicka = Meta_logFC)],
+               ruzicka_de[level == "new_annotation" & celltype == "Astro", .(gene, RuzReanalysed = logFC)],
+               data.table(gene = as.character(m19[[1]]), Mathys19 = as.numeric(m19[[5]]))[!is.na(gene) & is.finite(Mathys19)],
+               fread(file.path(ad_dir, "mathys2023_Ast_gpath_muscat.csv"))[, .(gene, Mathys23 = logFC)])
+shared <- Reduce(function(a, b) merge(a, b, by = "gene"), tables)
+shared <- shared[is.finite(ours) & is.finite(Ruzicka) & is.finite(RuzReanalysed) & is.finite(Mathys19) & is.finite(Mathys23)]
+de <- shared[padj < 0.05]
+cohorts <- c("Ruzicka", "RuzReanalysed", "Mathys19", "Mathys23")
+rho <- sapply(cohorts, function(k) cor(de$ours, de[[k]], method = "spearman"))
+rbind(rho, lower = tanh(atanh(rho) - 1.96 / sqrt(nrow(de) - 3)), upper = tanh(atanh(rho) + 1.96 / sqrt(nrow(de) - 3)))
+set.seed(1)
+delta <- replicate(2000, {
+  s <- de[sample(.N, replace = TRUE)]
+  r <- sapply(cohorts, function(k) cor(s$ours, s[[k]], method = "spearman"))
+  mean(r[1:2]) - mean(r[3:4])                                                           # SCZ pair minus AD pair
+})
+quantile(delta, c(0.025, 0.975))
+ggplot(melt(shared, id.vars = c("gene", "ours", "padj")), aes(ours, value)) + geom_point(size = 0.2, alpha = 0.2) +
+  geom_smooth(data = melt(de, id.vars = c("gene", "ours", "padj")), method = "lm", se = FALSE) + facet_wrap(~ variable)   # Extended Data Fig. 8a
+```
+
+## 2. Ageing and neurodegeneration signatures (Extended Data Fig. 8b, c, e)
+
+Per-donor mean module score of our ACC astrocytes (14 donors) for ten gene sets. (b) `score ~ age + diagnosis` (one line per group);
+(c) residuals of `score ~ age + PMI + sex + batch`; (e) age and PMI coefficients of `z(score) ~ age + diagnosis + PMI + sex + batch`.
+
+```{r ed8bce}
+astro_ref <- readRDS(file.path(acc_dir, "snRNAseq/SCZ_combined_multiRNA_sgl_fil_Astro.rds"))   # Astrocyte_subtypes.Rmd
+DefaultAssay(astro_ref) <- "RNA"
+astro_ref <- NormalizeData(JoinLayers(astro_ref))
+
+shared_ad <- c("GFAP", "VIM", "SERPINA3", "CD44", "CHI3L1", "AQP4", "S100B", "C3")       # genes shared with the AD and pan-reactive sets
+scz_reactive <- c("AQP1", "AQP4", "C3", "CD44", "CHI3L1", "COL4A1", "COL4A2", "COLEC12", "CP", "DTNA", "F3", "GADD45B", "GFAP", "HILPDA",
+                  "IGFBP7", "ITGB4", "MAOB", "PFKFB3", "SERPINA3", "SLC1A3", "SLC39A14", "VIM")
+gene_sets <- list(SCZ_residue = setdiff(scz_reactive, shared_ad), SCZ_reactive = scz_reactive,
+  Iron_metal = c("MT3", "MT2A", "MT1E", "MT1G", "MT1X", "FTH1", "FTL", "FTMT"),
+  Senescence = c("CDKN1A", "CDKN2A", "SERPINE1", "GADD45A", "MDM2", "CCND1"),
+  Aging_astro = c("GFAP", "VIM", "SERPINA3", "C3", "S100B", "CD44", "OSMR", "GBP2", "C4B"),
+  AD_astro = c("HPSE2", "SLC39A11", "PFKP", "NEAT1", "RANBP3L", "PLPP1", "PLCG2"),
+  DAA = setdiff(c("CTSB", "CTSD", "CST3", "CD9", "HSPB1", "B2M", "OSMR", "GSN", "MT1X", "MT2A", "CLU", "APOE", "FTH1", "FTL", "HSPA1A", "PRDX6",
+                  "ID3", "VAMP2"), shared_ad),
+  PIG = setdiff(c("C1QA", "C1QB", "C1QC", "CD68", "CTSB", "CTSD", "CTSS", "CTSZ", "TYROBP", "TREM2", "CST7", "LAPTM5", "LY86", "FCER1G", "HEXB", "GRN",
+                  "APOE", "CLU", "CD9", "B2M", "NPC2", "LGALS3BP", "LAMP1", "ITM2B", "BIN1", "ACE", "INPP5D"), shared_ad),
+  AD_GWAS = c("APP", "PSEN1", "PSEN2", "APOE", "TREM2", "BIN1", "CLU", "CR1", "PICALM", "ABCA7", "SORL1", "MS4A4A", "MS4A6A", "CD33", "CD2AP", "EPHA1",
+              "PTK2B", "INPP5D", "MEF2C", "HLA-DRB1", "ABCA1", "PLCG2", "ABI3", "SPI1", "ADAM10", "ADAMTS1", "ACE", "SORT1", "TSPOAP1", "GRN", "NCK2"),
+  PanReactive = c("GFAP", "VIM", "SERPINA3", "LCN2", "STEAP4", "CP", "S1PR3", "TIMP1", "CD44", "GBP2"))
+for (s in names(gene_sets)) astro_ref <- AddModuleScore(astro_ref, features = list(intersect(gene_sets[[s]], rownames(astro_ref))), name = paste0(s, "_"))
+acc_donors <- fread("sn_RNA_seq/donor_covariates.csv")                                    # Donor, Diagnosis, Sex, Age, PMI, Batch
+ad_scores <- as.data.table(astro_ref@meta.data)[, lapply(.SD, mean), by = .(Donor, Dx = Diagnosis), .SDcols = paste0(names(gene_sets), "_1")]
+setnames(ad_scores, paste0(names(gene_sets), "_1"), names(gene_sets))
+ad_scores <- merge(ad_scores, acc_donors[, .(Donor, Sex, Age, PMI, Batch)], by = "Donor")
+ad_long <- melt(ad_scores, id.vars = c("Donor", "Dx", "Sex", "Age", "PMI", "Batch"), variable.name = "set", value.name = "score")[, Dx := factor(Dx, levels = c("CON", "SCZ"))]
+
+ad_long[, fit := fitted(lm(score ~ Age + Dx)), by = set]
+ggplot(ad_long, aes(Age, score, colour = Dx)) + geom_point() + geom_line(aes(y = fit)) + facet_wrap(~ set, scales = "free_y", nrow = 2)   # Extended Data Fig. 8b
+ad_long[, resid := residuals(lm(score ~ Age + PMI + Sex + Batch)), by = set]
+ggplot(ad_long[set %in% c("SCZ_residue", "SCZ_reactive", "Iron_metal", "AD_astro", "DAA")], aes(set, resid, colour = Dx)) +
+  geom_boxplot(outlier.shape = NA) + geom_jitter()                                                                   # Extended Data Fig. 8c
+betas <- ad_long[, { m <- lm(scale(score)[, 1] ~ Age + Dx + PMI + Sex + Batch); ci <- confint(m)
+  data.table(term = c("Age", "PMI"), beta = coef(m)[c("Age", "PMI")], lo = ci[c("Age", "PMI"), 1], hi = ci[c("Age", "PMI"), 2]) }, by = set]
+ggplot(betas, aes(set, beta, colour = term)) + geom_pointrange(aes(ymin = lo, ymax = hi), position = position_dodge(0.55))   # Extended Data Fig. 8e
+```
+
+## 3. Post-mortem interval and the program (Extended Data Fig. 8d)
+
+Top rows: moderated t of PMI per gene from the donor-pseudobulk models `~ diagnosis + sex + age + PMI + batch` per ACC Visium domain and snRNA-seq
+type; the 20 program genes and the 11 microglial program genes against all other genes, two-sided Wilcoxon. Bottom row: program score per donor
+against PMI by diagnosis in four data sets (score z-scored within each); P of the diagnosis × PMI interaction.
+
+```{r ed8d}
+housekeeping <- c("GAPDH", "B2M", "EEF1A1", "EEF1A2", "EEF1G", "EEF2", "FTH1", "FTL", "UBC", "UBA52", "UBB", "MALAT1", "NEAT1", "XIST", "KCNQ1OT1",
+                  "HSP90AA1", "HSP90AB1", "HBA1", "HBA2", "HBB", "HBD", "HBG1", "HBG2", "ALAS2")
+artefact <- "^(RPL|RPS|MRPL|MRPS|MT-|MTRNR|HSPA|HSPB|EIF[0-9]|ENSG|LINC|MIR[0-9])|-(AS|IT)[0-9]+$"
+microglial_11 <- c("C1QA", "C1QB", "C1QC", "C3", "CD74", "HLA-DRA", "HLA-A", "CTSB", "SPP1", "IFI6", "IFITM3")
+pmi_t <- function(counts, info, covariates) {
+  y <- DGEList(counts)
+  y <- calcNormFactors(y[filterByExpr(y, group = info$State), , keep.lib.sizes = FALSE])
+  design <- model.matrix(reformulate(c("State", covariates)), data = info)
+  tt <- topTable(eBayes(lmFit(voom(y, design), design)), coef = "PMI", number = Inf, sort.by = "none")
+  data.table(gene = rownames(tt), PMI_t = tt$t)
+}
+visium_pb <- readRDS(file.path(acc_dir, "Visium/pseudobulk_counts.rds"))                 # counts; coldata: Donor, State, Regions, n_spots, Sex, Age, PMI, Batch
+visium_genes <- rownames(visium_pb$counts)[!rownames(visium_pb$counts) %in% housekeeping & !grepl(artefact, rownames(visium_pb$counts))]
+snrna_pb <- readRDS(file.path(acc_dir, "snRNAseq/pseudobulk_counts.rds"))                # counts (columns <type>_<donor>); donor_meta
+snrna_genes <- grep("^MT-|^MT\\.|^RPL|^RPS|^MRPL|^MRPS", rownames(snrna_pb$counts), invert = TRUE, value = TRUE)
+pmi_genes <- rbind(
+  rbindlist(lapply(c("L1", "L2/3", "L5", "L6", "WM", "Astro-GM", "VAC"), function(d) {
+    j <- which(visium_pb$coldata$Regions == d & visium_pb$coldata$n_spots >= 20)
+    if (length(j) >= 8) pmi_t(visium_pb$counts[visium_genes, j], visium_pb$coldata[j, ], c("Sex", "Age", "PMI", "Batch"))[, stratum := d] })),
+  rbindlist(lapply(c("Astro", "Micro-PVM", "Oligo"), function(type) {
+    cols <- grep(paste0("^", type, "_"), colnames(snrna_pb$counts), value = TRUE)
+    info <- snrna_pb$donor_meta[match(sub(paste0("^", type, "_"), "", cols), snrna_pb$donor_meta$Donor), ]
+    info$State <- factor(info$Diagnosis, levels = c("CON", "SCZ"))
+    pmi_t(as.matrix(snrna_pb$counts[snrna_genes, cols]), info, c("Sex", "Batch", "Age", "PMI"))[, stratum := type] })))
+pmi_genes[, set := fcase(gene %in% reactive_20, "astrocyte program", gene %in% microglial_11, "microglial program", default = "all genes")]
+pmi_genes[, .(P_astro = wilcox.test(PMI_t[set == "astrocyte program"], PMI_t[set == "all genes"])$p.value,
+              P_micro = wilcox.test(PMI_t[set == "microglial program"], PMI_t[set == "all genes"])$p.value), by = stratum]
+ggplot(pmi_genes, aes(stratum, PMI_t)) + geom_violin(data = pmi_genes[set == "all genes"]) +
+  geom_jitter(data = pmi_genes[set != "all genes"], aes(colour = set), width = 0.13)                       # Extended Data Fig. 8d, top rows
+
+covariates <- unique(as.data.table(visium_pb$coldata)[, .(Donor, Sex, Age, PMI, Batch)])  # Visium donors
+ihc <- as.data.table(read_excel("source_data/Source_Data_Figure_5.xlsx", sheet = "5cde_IHC_per_case"))   # Fig. 5c cases
+pmi_sets <- list(
+  snRNA   = ad_scores[, .(Donor, Dx, PMI, score = SCZ_reactive, Sex, Age, Batch)],
+  Visium  = merge(fread(file.path(acc_dir, "Visium/module_scores_per_spot.csv"))[, .(score = mean(Reactive)), by = .(Donor, Dx = State)],
+                  covariates[, .(Donor, Sex, Age, PMI, Batch)], by = "Donor"),
+  IHC     = ihc[!is.na(ILA_processes_per_mm) & !is.na(PMI) & !is.na(Age), .(Donor, Dx = Diagnosis, PMI, score = ILA_processes_per_mm, Sex, Age)],
+  Ruzicka = merge(fread(file.path(out_dir, "ruzicka_reactive_per_donor_subcluster.csv"))[, .(score = mean(Reactive)), by = .(donor, Dx)],
+                  fread(file.path(out_dir, "ruzicka_donors.csv")), by = "donor"))
+for (s in names(pmi_sets)) {
+  d <- pmi_sets[[s]][, Dx := factor(Dx, levels = c("CON", "SCZ"))]
+  f <- if (s == "IHC") score ~ Dx * PMI + Sex + Age else score ~ Dx * PMI + Sex + Age + Batch
+  print(c(s, signif(coef(summary(lm(f, data = d)))["DxSCZ:PMI", 4], 2)))
+}
+ggplot(rbindlist(lapply(names(pmi_sets), function(s) pmi_sets[[s]][, .(set = s, Dx, PMI, z = scale(score)[, 1])])), aes(PMI, z, colour = Dx)) +
+  geom_point() + geom_smooth(method = "lm", se = FALSE) + facet_wrap(~ set, nrow = 1, scales = "free_x")   # Extended Data Fig. 8d, bottom row
+```

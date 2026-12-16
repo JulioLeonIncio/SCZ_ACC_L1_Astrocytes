@@ -1,739 +1,520 @@
+---
+title: "Visium of the anterior cingulate cortex: processing, BANKSY domains, SCZ vs CON DGE and cell2location"
+author: "J. Leon"
+output: html_document
+---
 
-```{r}
+12 Visium sections, one per donor (6 CON, 6 SCZ; batches I and II). Space Ranger outputs are on Synapse (syn61253365).
+Processing, BANKSY and MAST were run on a Linux server; cell2location and the figure tables on a laptop.
+
+Figures: Fig. 1c–f; Fig. 2a, 2b, 2f–j; Fig. 5f; Extended Data Fig. 1.
+
+```{r setup}
 library(Seurat)
-library(dplyr)
-library(ggplot2)
+library(SeuratWrappers)
+library(Banksy)
 library(harmony)
 library(scCustomize)
-library(tibble)
-library(patchwork)
-library(cowplot)
-library(SeuratDisk)
-```
-
-
-```{r}
-
-Z_17 <-Load10X_Spatial(data.dir = "~/Analysis/Kubo/Visium_Kubo/Old_Visium/17_results/", filename ="filtered_feature_bc_matrix.h5", slice = "SCZ_17" )
-
-Z_38 <-Load10X_Spatial(data.dir = "~/Analysis/Kubo/Visium_Kubo/Old_Visium/38_results/", filename ="filtered_feature_bc_matrix.h5", slice = "SCZ_38" )
-
-C_40 <-Load10X_Spatial(data.dir = "~/Analysis/Kubo/Visium_Kubo/Old_Visium/40_results/", filename ="filtered_feature_bc_matrix.h5", slice = "CON_40" )
-
-C_42 <-Load10X_Spatial(data.dir = "~/Analysis/Kubo/Visium_Kubo/Old_Visium/42_results/", filename ="filtered_feature_bc_matrix.h5", slice = "CON_42" )
-
-C_43 <-Load10X_Spatial(data.dir = "~/Analysis/Kubo/Visium_Kubo/Old_Visium/43_results/", filename ="filtered_feature_bc_matrix.h5", slice = "CON_43" )
-
-Z_47 <-Load10X_Spatial(data.dir = "~/Analysis/Kubo/Visium_Kubo/Old_Visium/47_results/", filename ="filtered_feature_bc_matrix.h5", slice = "SCZ_47" )
-
-Z_19 <-Load10X_Spatial(data.dir = "~/Analysis/Kubo/Visium_Kubo/Old_Visium/49_results/", filename ="filtered_feature_bc_matrix.h5", slice = "SCZ_19" )
-
-C_59 <-Load10X_Spatial(data.dir = "~/Analysis/Kubo/Visium_Kubo/Old_Visium/59_results/", filename ="filtered_feature_bc_matrix.h5", slice = "CON_59" )
-
-
-
-C_59$Donor <-"CON_59"
-C_40$Donor <- "CON_40"
-C_42$Donor <-"CON_42"
-C_43$Donor <-"CON_43"
-
-
-Z_17$Donor <-"SCZ_17"
-Z_38$Donor <- "SCZ_38"
-Z_47$Donor <-"SCZ_47"
-Z_19$Donor <-"SCZ_19"
-
-
-C_59$State <-"CON"
-C_40$State <- "CON"
-C_42$State <-"CON"
-C_43$State <-"CON"
-
-
-Z_17$State <-"SCZ"
-Z_38$State <- "SCZ"
-Z_47$State <-"SCZ"
-Z_19$State <-"SCZ"
-
-```
-
-```{r}
-
-SObjects <- ls(pattern = "?_")
-
-# Create an empty list
-ifnb.list <- list()
-
-# Iterate over each data frame name
-for (df_name in SObjects) {
-  # Get the full data frame name
-  full_df_name <- get(df_name)
-  
-  # SCZd the data frame to the list
-  ifnb.list[[df_name]] <- full_df_name
-}
-
-
-# Loop over each Seurat object in the list
-for (i in 1:length(ifnb.list)) {
-  seurat_obj <- ifnb.list[[i]]
-  
-  # Get the name of the Seurat object
-  obj_name <- names(ifnb.list)[i]
-  
-  # Perform the operations on the Seurat object
-  seurat_obj <- PercentageFeatureSet(seurat_obj, "^MT-", col.name = "percent_mito")
-  seurat_obj <- PercentageFeatureSet(seurat_obj, "^HB.*", col.name = "percent_hb")
-  Idents(seurat_obj) <- seurat_obj$Donor
-  
-  # Assign the modified Seurat object back to the list
-  ifnb.list[[i]] <- seurat_obj
-  
-  VlnPlot(seurat_obj, features = c("nCount_Spatial", "nFeature_Spatial", "percent_mito", "percent_hb"), pt.size = 0.1, ncol = 1) + NoLegend()
-  ggsave(paste0(obj_name, "_Violin_features.png"), width = 4.5, height = 12)
-  
-  SpatialFeaturePlot(seurat_obj, features = c("nCount_Spatial", "nFeature_Spatial", "percent_mito"))
-  ggsave(paste0(obj_name, "_Spatial_features.png"), width = 18, height = 13)
-  
-  seurat_obj_fil <- seurat_obj[, seurat_obj$nFeature_Spatial > 350 &
-                               seurat_obj$nFeature_Spatial < 5000 &
-                               seurat_obj$percent_mito < 40 &
-                               seurat_obj$percent_hb < 20]
-  
-  # Assign the filtered Seurat object back to the list
-  ifnb.list[[i]] <- seurat_obj_fil
-  
-  VlnPlot(seurat_obj_fil, features = c("nCount_Spatial", "nFeature_Spatial", "percent_mito", "percent_hb"), pt.size = 0.1, ncol = 1) + NoLegend()
-  ggsave(paste0(obj_name, "_fil_Violin_featuresfil.png"), width = 4.5, height = 12)
-  
-  SpatialFeaturePlot(seurat_obj_fil, features = c("nCount_Spatial", "nFeature_Spatial", "percent_mito"))
-  ggsave(paste0(obj_name, "_fil_Spatial_featuresfil.png"), width = 18, height = 13)
-}
-
-
-processed_seurat_list <- lapply(ifnb.list, SCTransform,assay = "Spatial",vst.flavor = "v2" )
-
-brain.features <- SelectIntegrationFeatures(object.list = processed_seurat_list, nfeatures = 3500)
-
- Visium.Kubo_re_mapped_merge_fil <- Merge_Seurat_List(processed_seurat_list,
-  merge.data = TRUE,
-  project = "Kubo", add.cell.ids = SObjects)
- VariableFeatures(Visium.Kubo_re_mapped_merge_fil) <- brain.features
-
- 
- Visium.Kubo_re_mapped_merge_fil <-Visium.Kubo_re_mapped_merge_fil%>%  RunPCA(assay ="SCT", verbose = FALSE) %>% FindNeighbors(reduction = "pca", dims = 1:30)%>% FindClusters (resolution=0.3) %>% RunUMAP (dims = 1:30 )
-
-
-DimPlot(Visium.Kubo_re_mapped_merge_fil, reduction = "umap", label = TRUE, group.by = "seurat_clusters", label.size = 0) 
-ggsave("UMAP_Visium.Kubo_re_mapped_merge_fil_filteredfinal.png", width =6 , height = 4)
-
-
-DimPlot(Visium.Kubo_re_mapped_merge_fil, reduction = "umap", label = TRUE, group.by = "Donor")
-ggsave("UMAP_Visium.Kubo_re_mapped_merge_fil_gropubyDonorfinal.png", width =6 , height = 4)
-
-DimPlot(Visium.Kubo_re_mapped_merge_fil, reduction = "umap", label = TRUE, group.by = "Donor", split.by = "State" )
-ggsave("UMAP_Visium.Kubo_re_mapped_merge_fil_gropubyDonor.splitbystatefinal.png", width =8 , height = 4)
-
-```
-
-```{r}
-
-#Visium.Kubo_re_mapped_merge_fil$Donor <- factor(Visium.Kubo_re_mapped_merge_fil$Donor, levels= c("CON_574", "CON_616", "CON_741", "SCZ_580", "SCZ_637", "SCZ_709"))
-
-
-
-library(patchwork)
-Visium.Kubo_re_mapped_merge_fil <- RunHarmony(Visium.Kubo_re_mapped_merge_fil, c("Donor"), assay.use = "SCT")
-
-
-
-
-Visium.Kubo_re_mapped_merge_fil <- Visium.Kubo_re_mapped_merge_fil %>% RunUMAP(reduction = "harmony", dims = 1:20) %>% 
-  FindNeighbors(reduction = "harmony", dims = 1:20 ) %>% 
-  FindClusters(resolution = 0.3) %>% 
-  identity()
-
-DefaultAssay(Visium.Kubo_re_mapped_merge_fil) <- "SCT"
-
-DimPlot(Visium.Kubo_re_mapped_merge_fil, reduction = "umap", label = TRUE, group.by = "seurat_clusters",  label.size = 0, split.by = "State") 
-ggsave("UMAP_Visium.Kubo_re_mapped_merge_fil_filtered_harmonyfinal.png", width =6 , height = 4)
-
-
-DimPlot(Visium.Kubo_re_mapped_merge_fil, reduction = "umap", label = TRUE, split.by = "State")
-ggsave("UMAP_Visium.Kubo_re_mapped_merge_fil_gropubyDonor_harmonyfinal.png", width =10 , height = 4)
-
-DimPlot(Visium.Kubo_re_mapped_merge_fil, reduction = "umap", label = TRUE, group.by = "Donor", split.by = "State" )
-ggsave("UMAP_Visium.Kubo_re_mapped_merge_fil_gropubyDonor.splitbystate_harmonyfinal.png", width =8 , height = 4)
-
-DimPlot(Visium.Kubo_re_mapped_merge_fil, reduction = "umap", label = FALSE, split.by = "Donor", group.by = "SCT_snn_res.0.3", ncol = 4, cols = colors ) + ggtitle("") &NoAxes()
-ggsave("UMAP_Visium.Kubo_re_mapped_merge_fil_gropubyclusters.splitbyDonor_harmonyfinal.png", width =8 , height = 5)
-
-Idents(Visium.Kubo_re_mapped_merge_fil) <- Visium.Kubo_re_mapped_merge_fil$seurat_clusters
-
-A<-SpatialDimPlot(Visium.Kubo_re_mapped_merge_fil,  label = TRUE, label.size = 4, combine = FALSE , pt.size.factor = 1.8, crop = TRUE, images = c("CON_59", "CON_40", "CON_42", "CON_43", "SCZ_17", "SCZ_38", "SCZ_47", "SCZ_19"))
-
-colors <- c("#1f77b4","#edb879","#00b33c", "#800000", "#1cb6a8","#bcbd22", "#ff7f00", "#8c564b" ,"#990033" , "#e9e93a", "#e4e4a4")
-
-
-fix.sc <-scale_fill_manual(values = colors)
-
-p2 <- lapply(A, function (x) x + fix.sc + ggtitle("")&NoLegend())
-
-p2
-wrap_plots(p2, ncol = 4)
-
-ggsave("Visium.Kubo_re_mapped_merge_fil_harmonyfinal.png", width = 14, height = 7)
-
-
-
-Idents(Visium.Kubo_re_mapped_merge_fil) <- Visium.Kubo_re_mapped_merge_fil$seurat_clusters
-#Given a merged object with multiple SCT models, this function uses minimum of the median UMI (calculated using the raw UMI counts) of individual objects to reverse the individual SCT regression model using minimum of median UMI as the sequencing depth covariate. The counts slot of the SCT assay is replaced with recorrected counts and the data slot is replaced with log1p of recorrected counts.
-Visium.Kubo_re_mapped_merge_fil <- PrepSCTFindMarkers(object = Visium.Kubo_re_mapped_merge_fil)
-
-Visium.Kubo_re_mapped_merge_fil_markers <- FindAllMarkers(Visium.Kubo_re_mapped_merge_fil, only.pos = TRUE, min.pct = 0.1, logfc.threshold = 0.25)
-
-Visium.Kubo_re_mapped_merge_fil_markers_p10 <-Visium.Kubo_re_mapped_merge_fil_markers %>%
-    group_by(cluster) %>%filter( !grepl('MT-',gene))%>%
-    slice_min(n = 200, order_by = p_val )
-
-
-Visium.Kubo_re_mapped_merge_fil_markers_top10 <-Visium.Kubo_re_mapped_merge_fil_markers %>%
-    group_by(cluster) %>%filter( !grepl('MT-',gene))%>%
-    slice_max(n = 5, order_by = avg_log2FC)
-
-
-
-top10<-Visium.Kubo_re_mapped_merge_fil_markers_top10[!duplicated(Visium.Kubo_re_mapped_merge_fil_markers_top10$gene), ]
-
-Idents(Visium.Kubo_re_mapped_merge_fil)<- Visium.Kubo_re_mapped_merge_fil$seurat_clusters
-
-png("DEG_Layers_clusters.png",width=700,height=750, res = 150)
-
-Clustered_DotPlot(seurat_object = Visium.Kubo_re_mapped_merge_fil, features =top10$gene,  assay = "SCT" )
-
-dev.off()
-
-saveRDS(Visium.Kubo_re_mapped_merge_fil, file = "Visium.Kubo_re_mapped_merge_fil" )
-
-
-
-
-```
-
-#here wait and assess the cluster numbering
-
-```{r eval=FALSE, include=FALSE}
-
-Idents(Visium.Kubo_re_mapped_merge_fil) <- Visium.Kubo_re_mapped_merge_fil$SCT_snn_res.0.3
-Visium.Kubo_re_mapped_merge_fil <- RenameIdents(object = Visium.Kubo_re_mapped_merge_fil, "0" = "L5/6", "1" = "WM", "2" = "WM", "3"= "L2/3", "4"=  "VAC", "5" ="L1", "6" ="L5/6", "7"="Border", "8"="MAC")
-
-Visium.Kubo_re_mapped_merge_fil$Regions <- Idents(Visium.Kubo_re_mapped_merge_fil)
-A<-SpatialDimPlot(Visium.Kubo_re_mapped_merge_fil,  repel  = TRUE, label = TRUE, label.size = 4, combine = FALSE , pt.size.factor = 1.9, crop = TRUE,images =  c("CON_59", "CON_40", "CON_42", "CON_43", "SCZ_17", "SCZ_38", "SCZ_47", "SCZ_19"))
-
-
-
-
-
-
-fix.sc <-scale_fill_manual(values = colors)
-
-p2 <- lapply(A, function (x) x + fix.sc + ggtitle("")&NoLegend() ) 
-
-p2
-wrap_plots(p2, ncol = 4)
-
-
-Visium.Kubo_re_mapped_merge_fil$State <- factor(Visium.Kubo_re_mapped_merge_fil$State, levels = c("CON", "SCZ"))
-
-
-ggsave("Visium.Kubo_re_mapped_merge_fil_harmonyfinal_layers.png", width = 14, height = 7)
-
-A<-SpatialDimPlot(Visium.Kubo_re_mapped_merge_fil,  repel  = TRUE, label = TRUE, label.size = 4, combine = FALSE , pt.size.factor = 1.9, crop = TRUE,images =  c("CON_42","CON_43",  "SCZ_19","SCZ_47"))
-
-fix.sc <-scale_fill_manual(values = colors)
-
-p2 <- lapply(A, function (x) x + fix.sc + ggtitle("")&NoLegend() ) 
-
-p2
-wrap_plots(p2, ncol = 2)
-
-ggsave("Visium.Kubo_re_mapped_merge_fil_harmonyfinal_layers_fig1.png", width = 7, height = 7)
-
-
-A<-DimPlot_scCustom(seurat_object = Visium.Kubo_re_mapped_merge_fil, reduction = "umap",figure_plot = TRUE, label = FALSE,num_columns = 1,  split.by  = "State", colors_use  = colors, split_seurat = TRUE)+ labs(title = "")+ theme(text = element_text(size= 20), legend.text = element_text(size= 20))&NoAxes()
-
-A
-
-ggsave("SCZ_Visium.Kubo_re_mapped_merge_fil_harmony_Fig_1_UMAP.eps", width = 3.5, height = 5)
-ggsave("SCZ_Visium.Kubo_re_mapped_merge_fil_harmony_Fig_1_UMAP.png", width = 3.5, height = 5)
-
-
-
-
-
-B <-Clustered_DotPlot(seurat_object = Visium.Kubo_re_mapped_merge_fil, features =top10$gene,  assay = "SCT" )
-png("DEG_Layers_allgenes.png",width=700,height=750, res = 150)
-B
-dev.off()
-
-
-```
-
-```{r}
-
-library(annotables)
-Visium.Kubo_re_mapped_merge_fil_markersII<- Visium.Kubo_re_mapped_merge_fil_markers %>% rename( "symbol" = "gene")
-Visium.Kubo_re_mapped_merge_fil_markersII<- Visium.Kubo_re_mapped_merge_fil_markersII%>%
-  left_join(x = Visium.Kubo_re_mapped_merge_fil_markersII, y = grch38[,c( "symbol", "biotype", "description", "ensgene")], by = "symbol")
-
-
-
-Visium.Kubo_re_mapped_merge_fil_markers_RNAtype<-Visium.Kubo_re_mapped_merge_fil_markersII
-Visium.Kubo_re_mapped_merge_fil_markers_RNAtype[Visium.Kubo_re_mapped_merge_fil_markers_RNAtype==""] <- NA
-Visium.Kubo_re_mapped_merge_fil_markers_RNAtype <- Visium.Kubo_re_mapped_merge_fil_markers_RNAtype[complete.cases(Visium.Kubo_re_mapped_merge_fil_markers_RNAtype), ]
-
-
-
-Visium.Kubo_re_mapped_merge_fil_markers_p10_lncRNA <-Visium.Kubo_re_mapped_merge_fil_markers_RNAtype %>% group_by(cluster)%>%
-  filter(biotype == "lncRNA")%>%filter(!grepl("MT-", symbol))
-  slice_max(n = 5, order_by = avg_log2FC)
-
-
-top10_lncRNA_MICRO<-unique(Visium.Kubo_re_mapped_merge_fil_markers_p10_lncRNA$symbol)
-
-
-A<-Clustered_DotPlot(seurat_object = Visium.Kubo_re_mapped_merge_fil, features = top10_lncRNA_MICRO, group.by = "Regions", colors_use_idents = DiscretePalette_scCustomize(num_colors = 40, palette = "ditto_seq" ))
-
-#5.75x5.45 inches portray
-
-png("DEG_Layers_lncRNAs.png",width=850,height=900, res = 150)
-A
-dev.off()
-
-
-
-Visium.Kubo_re_mapped_merge_fil_markers_p10_butlncRNA <-Visium.Kubo_re_mapped_merge_fil_markers_RNAtype %>% group_by(cluster)%>%
-  filter (!biotype == "lncRNA")%>% filter(!grepl("MT-", symbol))%>%
-  slice_max(n = 5, order_by = avg_log2FC)
-
-
-top10_butlncRNA_MICRO<-unique(Visium.Kubo_re_mapped_merge_fil_markers_p10_butlncRNA$symbol)
-
-
-A<-Clustered_DotPlot(seurat_object = Visium.Kubo_re_mapped_merge_fil, features = top10_butlncRNA_MICRO, group.by = "Regions", colors_use_idents = DiscretePalette_scCustomize(num_colors = 40, palette = "ditto_seq" ))
-
-#5.75x5.45 inches portray
-png("DEG_Layers_only_coding.png",width=850,height=900, res = 150)
-A
-dev.off()
-
-```
-
-
-
-
-```{r}
-#Differential gene expression with volcano plots
-#DEG analysis by layers
-#DGE analysis simple SCZ vs non SCZ
-
 library(ggplot2)
-library(ggrepel)
-
-Idents(Visium.Kubo_re_mapped_merge_fil) <- Visium.Kubo_re_mapped_merge_fil$Regions
-
-
-
-Visium.Kubo_re_mapped_merge_fil_L1<-subset(Visium.Kubo_re_mapped_merge_fil, idents = "L1")
-Idents(Visium.Kubo_re_mapped_merge_fil_L1) <- Visium.Kubo_re_mapped_merge_fil_L1$State
-Visium.Kubo_re_mapped_merge_fil_L1 <- PrepSCTFindMarkers(object = Visium.Kubo_re_mapped_merge_fil_L1)
-DGE <-Visium.Kubo_re_mapped_merge_fil_L1
-mito.index <- grep(pattern = "^MT-", x = rownames(Visium.Kubo_re_mapped_merge_fil_L1@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- Visium.Kubo_re_mapped_merge_fil_L1@assays$SCT@data[-mito.index, ]
-MTR.index <- grep(pattern = "^MTR", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-MTR.index, ]
-RP.index <- grep(pattern = "^RP", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-RP.index, ]
-
-
-DEG_10x.big_fil_L1<- FindMarkers(DGE, ident.1 = "SCZ",
-                                   ident.2 = "CON", assay ="SCT", logfc.threshold = 0, min.pct = 0.1  )
-
-DEG_10x.big_fil_L1<- as.data.frame(DEG_10x.big_fil_L1)
-DEG_10x.big_fil_L1<- DEG_10x.big_fil_L1%>%rownames_to_column(var = "Genes")
-
-DEG_10x.big_fil_L1$color <- "NS or FC < 0.26"
-DEG_10x.big_fil_L1$color[DEG_10x.big_fil_L1$p_val < 0.05] <- "P < 0.05"
-DEG_10x.big_fil_L1$color[DEG_10x.big_fil_L1$p_val < 0.05] <- "FDR < 0.05"
-DEG_10x.big_fil_L1$color[abs(DEG_10x.big_fil_L1$avg_log2FC) < 0.26] <- "NS or FC < 0.26"
-DEG_10x.big_fil_L1$color <- factor(DEG_10x.big_fil_L1$color,
-                        levels = c("NS or FC < 0.26", "P < 0.05",
-                                   "FDR < 0.05"))
-
-# Generate volcano plot with ggplot2
-p <- ggplot(DEG_10x.big_fil_L1, aes(x = avg_log2FC, y = -log10(p_val+10^(-10000000)), color = color)) +
-  geom_point(alpha = 0.3, size = 2, stroke = 0.2) +
-  scale_color_manual(values = c(`FDR < 0.05` = "#c94c4c",
-                                  `P < 0.05` = "#990000",
-                                  `NS or FC < 0.26` = "gray")) +
-  labs(title = "L1 DEG SCZ vs CON",
-       x = expression("log"[2]*" Fold Change"), # update x-axis label
-       y = expression("-log"[10]*" p-value")) +
-  theme_bw(base_size = 14) +
-  theme(plot.title = element_text(size = rel(1.4), hjust = 0.5),
-        axis.title = element_text(size = rel(1.2),
-                                  face = "bold"),
-        axis.text = element_text(size = rel(1))) 
-
-# SCZd gene labels for top significant genes
-top_genes <- subset(DEG_10x.big_fil_L1, p_val< 0.05 & abs(avg_log2FC) > 0.26)
-p + geom_text(data = top_genes, aes(label = Genes), size = 4.5, color = "black", check_overlap = TRUE) +
-  geom_vline(xintercept = c(0.26, -0.26), lty = "dashed") +
-    geom_hline(yintercept = -log10(0.05), lty = "dashed")+
-  guides(color = guide_legend(override.aes = list(stroke = 1))) +
-    theme(legend.position = "none")
-
-ggsave("L1_volcano_SCZvsCON_SCT.png", width = 5.5, height = 5)
-ggsave("L1_volcano_SCZvsCON_SCT.eps", width = 5.5, height = 5)
-
-Idents(Visium.Kubo_re_mapped_merge_fil) <- Visium.Kubo_re_mapped_merge_fil$Regions
-
-Visium.Kubo_re_mapped_merge_fil_L2_3<-subset(Visium.Kubo_re_mapped_merge_fil, idents = "L2/3")
-Idents(Visium.Kubo_re_mapped_merge_fil_L2_3) <- Visium.Kubo_re_mapped_merge_fil_L2_3$State
-Visium.Kubo_re_mapped_merge_fil_L2_3 <- PrepSCTFindMarkers(object = Visium.Kubo_re_mapped_merge_fil_L2_3)
-DGE <-Visium.Kubo_re_mapped_merge_fil_L2_3
-mito.index <- grep(pattern = "^MT-", x = rownames(Visium.Kubo_re_mapped_merge_fil_L2_3@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- Visium.Kubo_re_mapped_merge_fil_L2_3@assays$SCT@data[-mito.index, ]
-MTR.index <- grep(pattern = "^MTR", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-MTR.index, ]
-RP.index <- grep(pattern = "^RP", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-RP.index, ]
-
-
-DEG_10x.big_fil_L2_3<- FindMarkers(DGE, ident.1 = "SCZ",
-                                   ident.2 = "CON", assay ="SCT", logfc.threshold = 0, min.pct = 0.1 )
-DEG_10x.big_fil_L2_3<- as.data.frame(DEG_10x.big_fil_L2_3)
-DEG_10x.big_fil_L2_3<- DEG_10x.big_fil_L2_3%>%rownames_to_column(var = "Genes")
-DEG_10x.big_fil_L2_3$color <- "NS or FC < 0.26"
-DEG_10x.big_fil_L2_3$color[DEG_10x.big_fil_L2_3$p_val < 0.05] <- "P < 0.05"
-DEG_10x.big_fil_L2_3$color[DEG_10x.big_fil_L2_3$p_val < 0.05] <- "FDR < 0.05"
-DEG_10x.big_fil_L2_3$color[abs(DEG_10x.big_fil_L2_3$avg_log2FC) < 0.26] <- "NS or FC < 0.26"
-DEG_10x.big_fil_L2_3$color <- factor(DEG_10x.big_fil_L2_3$color,
-                        levels = c("NS or FC < 0.26", "P < 0.05",
-                                   "FDR < 0.05"))
-
-# Generate volcano plot with ggplot2
-p <- ggplot(DEG_10x.big_fil_L2_3, aes(x = avg_log2FC, y = -log10(p_val+10^(-10000000)), color = color)) +
-  geom_point(alpha = 0.3, size = 2, stroke = 0.2) +
-  scale_color_manual(values = c(`FDR < 0.05` = "#c94c4c",
-                                  `P < 0.05` = "#990000",
-                                  `NS or FC < 0.26` = "gray")) +
-  labs(title = "L2/3 DEG SCZ vs CON",
-       x = expression("log"[2]*" Fold Change"), # update x-axis label
-       y = expression("-log"[10]*" p-value")) +
-  theme_bw(base_size = 14) +
-  theme(plot.title = element_text(size = rel(1.4), hjust = 0.5),
-        axis.title = element_text(size = rel(1.2),
-                                  face = "bold"),
-        axis.text = element_text(size = rel(1))) 
-
-# SCZd gene labels for top significant genes
-top_genes <- subset(DEG_10x.big_fil_L2_3, p_val< 0.05 & abs(avg_log2FC) > 0.26)
-p + geom_text(data = top_genes, aes(label = Genes), size = 4.5, color = "black", check_overlap = TRUE) +
-  geom_vline(xintercept = c(0.26, -0.26), lty = "dashed") +
-    geom_hline(yintercept = -log10(0.05), lty = "dashed")+
-  guides(color = guide_legend(override.aes = list(stroke = 1))) +
-    theme(legend.position = "none")
-
-
-ggsave("L2_3_volcano_SCZvsCON_SCT.png", width = 5.5, height = 5)
-ggsave("L2_3_volcano_SCZvsCON_SCT.eps", width = 5.5, height = 5)
-
-
-
-
-
-
-Idents(Visium.Kubo_re_mapped_merge_fil) <- Visium.Kubo_re_mapped_merge_fil$Regions
-
-Visium.Kubo_re_mapped_merge_fil_L5_6<-subset(Visium.Kubo_re_mapped_merge_fil, idents = "L5/6")
-Idents(Visium.Kubo_re_mapped_merge_fil_L5_6) <- Visium.Kubo_re_mapped_merge_fil_L5_6$State
-Visium.Kubo_re_mapped_merge_fil_L5_6 <- PrepSCTFindMarkers(object = Visium.Kubo_re_mapped_merge_fil_L5_6)
-
-DGE <-Visium.Kubo_re_mapped_merge_fil_L5_6
-mito.index <- grep(pattern = "^MT-", x = rownames(Visium.Kubo_re_mapped_merge_fil_L5_6@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- Visium.Kubo_re_mapped_merge_fil_L5_6@assays$SCT@data[-mito.index, ]
-MTR.index <- grep(pattern = "^MTR", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-MTR.index, ]
-RP.index <- grep(pattern = "^RP", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-RP.index, ]
-
-DEG_10x.big_fil_L5_6<- FindMarkers(DGE, ident.1 = "SCZ",
-                                   ident.2 = "CON",  assay ="SCT", logfc.threshold = 0, min.pct = 0.1 )
-DEG_10x.big_fil_L5_6<- as.data.frame(DEG_10x.big_fil_L5_6)
-DEG_10x.big_fil_L5_6<- DEG_10x.big_fil_L5_6%>%rownames_to_column(var = "Genes")
-
-DEG_10x.big_fil_L5_6$color <- "NS or FC < 0.26"
-DEG_10x.big_fil_L5_6$color[DEG_10x.big_fil_L5_6$p_val < 0.05] <- "P < 0.05"
-DEG_10x.big_fil_L5_6$color[DEG_10x.big_fil_L5_6$p_val < 0.05] <- "FDR < 0.05"
-DEG_10x.big_fil_L5_6$color[abs(DEG_10x.big_fil_L5_6$avg_log2FC) < 0.26] <- "NS or FC < 0.26"
-DEG_10x.big_fil_L5_6$color <- factor(DEG_10x.big_fil_L5_6$color,
-                        levels = c("NS or FC < 0.26", "P < 0.05",
-                                   "FDR < 0.05"))
-
-# Generate volcano plot with ggplot2
-p <- ggplot(DEG_10x.big_fil_L5_6, aes(x = avg_log2FC, y = -log10(p_val+10^(-10000000)), color = color)) +
-  geom_point(alpha = 0.3, size = 2, stroke = 0.2) +
-  scale_color_manual(values = c(`FDR < 0.05` = "#c94c4c",
-                                  `P < 0.05` = "#990000",
-                                  `NS or FC < 0.26` = "gray")) +
-  labs(title = "L5/6 DEG SCZ vs CON",
-       x = expression("log"[2]*" Fold Change"), # update x-axis label
-       y = expression("-log"[10]*" p-value")) +
-  theme_bw(base_size = 14) +
-  theme(plot.title = element_text(size = rel(1.4), hjust = 0.5),
-        axis.title = element_text(size = rel(1.2),
-                                  face = "bold"),
-        axis.text = element_text(size = rel(1))) 
-
-# SCZd gene labels for top significant genes
-top_genes <- subset(DEG_10x.big_fil_L5_6, p_val< 0.05 & abs(avg_log2FC) > 0.26)
-p + geom_text(data = top_genes, aes(label = Genes), size = 4.5, color = "black", check_overlap = TRUE) +
-  geom_vline(xintercept = c(0.26, -0.26), lty = "dashed") +
-    geom_hline(yintercept = -log10(0.05), lty = "dashed")+
-  guides(color = guide_legend(override.aes = list(stroke = 1))) +
-    theme(legend.position = "none")
-
-
-
-ggsave("L5_6_volcano_SCZvsCON_SCT.png", width = 5.5, height = 5)
-ggsave("L5_6_volcano_SCZvsCON_SCT.eps", width = 5.5, height = 5)
-
-
-
-
-
-
-
-Idents(Visium.Kubo_re_mapped_merge_fil) <- Visium.Kubo_re_mapped_merge_fil$Regions
-
-Visium.Kubo_re_mapped_merge_fil_WM<-subset(Visium.Kubo_re_mapped_merge_fil, idents = "WM")
-Idents(Visium.Kubo_re_mapped_merge_fil_WM) <- Visium.Kubo_re_mapped_merge_fil_WM$State
-Visium.Kubo_re_mapped_merge_fil_WM <- PrepSCTFindMarkers(object = Visium.Kubo_re_mapped_merge_fil_WM)
-DGE <-Visium.Kubo_re_mapped_merge_fil_WM
-mito.index <- grep(pattern = "^MT-", x = rownames(Visium.Kubo_re_mapped_merge_fil_WM@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- Visium.Kubo_re_mapped_merge_fil_WM@assays$SCT@data[-mito.index, ]
-MTR.index <- grep(pattern = "^MTR", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-MTR.index, ]
-RP.index <- grep(pattern = "^RP", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-RP.index, ]
-
-DEG_10x.big_fil_WM<- FindMarkers(DGE, ident.1 = "SCZ",
-                                   ident.2 = "CON",   assay ="SCT", logfc.threshold = 0, min.pct = 0.1 )
-DEG_10x.big_fil_WM<- as.data.frame(DEG_10x.big_fil_WM)
-DEG_10x.big_fil_WM<- DEG_10x.big_fil_WM%>%rownames_to_column(var = "Genes")
-
-
-DEG_10x.big_fil_WM$color <- "NS or FC < 0.26"
-DEG_10x.big_fil_WM$color[DEG_10x.big_fil_WM$p_val < 0.05] <- "P < 0.05"
-DEG_10x.big_fil_WM$color[DEG_10x.big_fil_WM$p_val < 0.05] <- "FDR < 0.05"
-DEG_10x.big_fil_WM$color[abs(DEG_10x.big_fil_WM$avg_log2FC) < 0.26] <- "NS or FC < 0.26"
-DEG_10x.big_fil_WM$color <- factor(DEG_10x.big_fil_WM$color,
-                        levels = c("NS or FC < 0.26", "P < 0.05",
-                                   "FDR < 0.05"))
-
-# Generate volcano plot with ggplot2
-p <- ggplot(DEG_10x.big_fil_WM, aes(x = avg_log2FC, y = -log10(p_val+10^(-10000000)), color = color)) +
-  geom_point(alpha = 0.3, size = 2, stroke = 0.2) +
-  scale_color_manual(values = c(`FDR < 0.05` = "#c94c4c",
-                                  `P < 0.05` = "#990000",
-                                  `NS or FC < 0.26` = "gray")) +
-  labs(title = "WM SCZ vs CON",
-       x = expression("log"[2]*" Fold Change"), # update x-axis label
-       y = expression("-log"[10]*" p-value")) +
-  theme_bw(base_size = 14) +
-  theme(plot.title = element_text(size = rel(1.4), hjust = 0.5),
-        axis.title = element_text(size = rel(1.2),
-                                  face = "bold"),
-        axis.text = element_text(size = rel(1))) 
-
-# SCZd gene labels for top significant genes
-top_genes <- subset(DEG_10x.big_fil_WM, p_val< 0.05 & abs(avg_log2FC) > 0.26)
-p + geom_text(data = top_genes, aes(label = Genes), size = 4.5, color = "black", check_overlap = TRUE) +
-  geom_vline(xintercept = c(0.26, -0.26), lty = "dashed") +
-    geom_hline(yintercept = -log10(0.05), lty = "dashed")+
-  guides(color = guide_legend(override.aes = list(stroke = 1))) +
-    theme(legend.position = "none")
-
-ggsave("WM_volcano_SCZvsCON_SCT.png", width = 5.5, height = 5)
-ggsave("WM_volcano_SCZvsCON_SCT.eps", width = 5.5, height = 5)
-
-
-Idents(Visium.Kubo_re_mapped_merge_fil) <- Visium.Kubo_re_mapped_merge_fil$Regions
-
-Visium.Kubo_re_mapped_merge_fil_VAC<-subset(Visium.Kubo_re_mapped_merge_fil, idents = "VAC")
-Idents(Visium.Kubo_re_mapped_merge_fil_VAC) <- Visium.Kubo_re_mapped_merge_fil_VAC$State
-Visium.Kubo_re_mapped_merge_fil_VAC <- PrepSCTFindMarkers(object = Visium.Kubo_re_mapped_merge_fil_VAC)
-
-DGE <-Visium.Kubo_re_mapped_merge_fil_VAC
-mito.index <- grep(pattern = "^MT-", x = rownames(Visium.Kubo_re_mapped_merge_fil_VAC@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- Visium.Kubo_re_mapped_merge_fil_VAC@assays$SCT@data[-mito.index, ]
-MTR.index <- grep(pattern = "^MTR", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-MTR.index, ]
-RP.index <- grep(pattern = "^RP", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-RP.index, ]
-
-DEG_10x.big_fil_VAC<- FindMarkers(DGE, ident.1 = "SCZ",
-                                   ident.2 = "CON",   assay ="SCT", logfc.threshold = 0, min.pct = 0.1 )
-DEG_10x.big_fil_VAC<- as.data.frame(DEG_10x.big_fil_VAC)
-DEG_10x.big_fil_VAC<- DEG_10x.big_fil_VAC%>%rownames_to_column(var = "Genes")
-DEG_10x.big_fil_VAC$color <- "NS or FC < 0.26"
-DEG_10x.big_fil_VAC$color[DEG_10x.big_fil_VAC$p_val < 0.05] <- "P < 0.05"
-DEG_10x.big_fil_VAC$color[DEG_10x.big_fil_VAC$p_val < 0.05] <- "FDR < 0.05"
-DEG_10x.big_fil_VAC$color[abs(DEG_10x.big_fil_VAC$avg_log2FC) < 0.26] <- "NS or FC < 0.26"
-DEG_10x.big_fil_VAC$color <- factor(DEG_10x.big_fil_VAC$color,
-                        levels = c("NS or FC < 0.26", "P < 0.05",
-                                   "FDR < 0.05"))
-
-# Generate volcano plot with ggplot2
-p <- ggplot(DEG_10x.big_fil_VAC, aes(x = avg_log2FC, y = -log10(p_val+10^(-10000000)), color = color)) +
-  geom_point(alpha = 0.3, size = 2, stroke = 0.2) +
-  scale_color_manual(values = c(`FDR < 0.05` = "#c94c4c",
-                                  `P < 0.05` = "#990000",
-                                  `NS or FC < 0.26` = "gray")) +
-  labs(title = "VAC DEG SCZ vs CON",
-       x = expression("log"[2]*" Fold Change"), # update x-axis label
-       y = expression("-log"[10]*" p-value")) +
-  theme_bw(base_size = 14) +
-  theme(plot.title = element_text(size = rel(1.4), hjust = 0.5),
-        axis.title = element_text(size = rel(1.2),
-                                  face = "bold"),
-        axis.text = element_text(size = rel(1))) 
-
-# SCZd gene labels for top significant genes
-top_genes <- subset(DEG_10x.big_fil_VAC, p_val< 0.05 & abs(avg_log2FC) > 0.26)
-p + geom_text(data = top_genes, aes(label = Genes), size = 4.5, color = "black", check_overlap = TRUE) +
-  geom_vline(xintercept = c(0.26, -0.26), lty = "dashed") +
-    geom_hline(yintercept = -log10(0.05), lty = "dashed")+
-  guides(color = guide_legend(override.aes = list(stroke = 1))) +
-    theme(legend.position = "none")
-
-
-ggsave("VAC_volcano_SCZvsCON_SCT.png", width = 5.5, height = 5)
-ggsave("VAC_volcano_SCZvsCON_SCT.eps", width = 5.5, height = 5)
-
-
-
-
-
-
-Visium.Kubo_re_mapped_merge_fil_MAC<-subset(Visium.Kubo_re_mapped_merge_fil, idents = "MAC")
-Idents(Visium.Kubo_re_mapped_merge_fil_MAC) <- Visium.Kubo_re_mapped_merge_fil_MAC$State
-Visium.Kubo_re_mapped_merge_fil_MAC <- PrepSCTFindMarkers(object = Visium.Kubo_re_mapped_merge_fil_MAC)
-
-DGE <-Visium.Kubo_re_mapped_merge_fil_MAC
-mito.index <- grep(pattern = "^MT-", x = rownames(Visium.Kubo_re_mapped_merge_fil_MAC@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- Visium.Kubo_re_mapped_merge_fil_MAC@assays$SCT@data[-mito.index, ]
-MTR.index <- grep(pattern = "^MTR", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-MTR.index, ]
-RP.index <- grep(pattern = "^RP", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-RP.index, ]
-
-DEG_10x.big_fil_MAC<- FindMarkers(DGE, ident.1 = "SCZ",
-                                   ident.2 = "CON", latent.vars = c( "nCount_Spatial"),  assay ="SCT", logfc.threshold = 0, min.pct = 0.1 )
-DEG_10x.big_fil_MAC<- as.data.frame(DEG_10x.big_fil_MAC)
-DEG_10x.big_fil_MAC<- DEG_10x.big_fil_MAC%>%rownames_to_column(var = "Genes")
-
-DEG_10x.big_fil_MAC$color <- "NS or FC < 0.26"
-DEG_10x.big_fil_MAC$color[DEG_10x.big_fil_MAC$p_val < 0.05] <- "P < 0.05"
-DEG_10x.big_fil_MAC$color[DEG_10x.big_fil_MAC$p_val < 0.05] <- "FDR < 0.05"
-DEG_10x.big_fil_MAC$color[abs(DEG_10x.big_fil_MAC$avg_log2FC) < 0.26] <- "NS or FC < 0.26"
-DEG_10x.big_fil_MAC$color <- factor(DEG_10x.big_fil_MAC$color,
-                        levels = c("NS or FC < 0.26", "P < 0.05",
-                                   "FDR < 0.05"))
-
-# Generate volcano plot with ggplot2
-p <- ggplot(DEG_10x.big_fil_MAC, aes(x = avg_log2FC, y = -log10(p_val+10^(-10000000)), color = color)) +
-  geom_point(alpha = 0.3, size = 2, stroke = 0.2) +
-  scale_color_manual(values = c(`FDR < 0.05` = "#c94c4c",
-                                  `P < 0.05` = "#990000",
-                                  `NS or FC < 0.26` = "gray")) +
-  labs(title = "MAC DEG SCZ vs CON",
-       x = expression("log"[2]*" Fold Change"), # update x-axis label
-       y = expression("-log"[10]*" p-value")) +
-  theme_bw(base_size = 14) +
-  theme(plot.title = element_text(size = rel(1.4), hjust = 0.5),
-        axis.title = element_text(size = rel(1.2),
-                                  face = "bold"),
-        axis.text = element_text(size = rel(1))) 
-
-# SCZd gene labels for top significant genes
-top_genes <- subset(DEG_10x.big_fil_MAC, p_val< 0.05 & abs(avg_log2FC) > 0.26)
-p + geom_text(data = top_genes, aes(label = Genes), size = 4.5, color = "black", check_overlap = TRUE) +
-  geom_vline(xintercept = c(0.26, -0.26), lty = "dashed") +
-    geom_hline(yintercept = -log10(0.05), lty = "dashed")+
-  guides(color = guide_legend(override.aes = list(stroke = 1))) +
-    theme(legend.position = "none")
-
-
-ggsave("MAC_volcano_SCZvsCON_SCT.png", width = 5.5, height = 5)
-ggsave("MAC_volcano_SCZvsCON_SCT.eps", width = 5.5, height = 5)
-
-
-
-
-Visium.Kubo_re_mapped_merge_fil_Border<-subset(Visium.Kubo_re_mapped_merge_fil, idents = "Border")
-Idents(Visium.Kubo_re_mapped_merge_fil_Border) <- Visium.Kubo_re_mapped_merge_fil_Border$State
-Visium.Kubo_re_mapped_merge_fil_Border <- PrepSCTFindMarkers(object = Visium.Kubo_re_mapped_merge_fil_Border)
-
-DGE <-Visium.Kubo_re_mapped_merge_fil_Border
-mito.index <- grep(pattern = "^MT-", x = rownames(Visium.Kubo_re_mapped_merge_fil_Border@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- Visium.Kubo_re_mapped_merge_fil_Border@assays$SCT@data[-mito.index, ]
-MTR.index <- grep(pattern = "^MTR", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-MTR.index, ]
-RP.index <- grep(pattern = "^RP", x = rownames(DGE@assays$SCT@data), value = FALSE) 
-DGE@assays$SCT@data <- DGE@assays$SCT@data[-RP.index, ]
-
-DEG_10x.big_fil_Border<- FindMarkers(DGE, ident.1 = "SCZ",
-                                   ident.2 = "CON", latent.vars = c( "nCount_Spatial"),  assay ="SCT", logfc.threshold = 0, min.pct = 0.1 )
-DEG_10x.big_fil_Border<- as.data.frame(DEG_10x.big_fil_Border)
-DEG_10x.big_fil_Border<- DEG_10x.big_fil_Border%>%rownames_to_column(var = "Genes")
-
-DEG_10x.big_fil_Border$color <- "NS or FC < 0.26"
-DEG_10x.big_fil_Border$color[DEG_10x.big_fil_Border$p_val < 0.05] <- "P < 0.05"
-DEG_10x.big_fil_Border$color[DEG_10x.big_fil_Border$p_val < 0.05] <- "FDR < 0.05"
-DEG_10x.big_fil_Border$color[abs(DEG_10x.big_fil_Border$avg_log2FC) < 0.26] <- "NS or FC < 0.26"
-DEG_10x.big_fil_Border$color <- factor(DEG_10x.big_fil_Border$color,
-                        levels = c("NS or FC < 0.26", "P < 0.05",
-                                   "FDR < 0.05"))
-
-# Generate volcano plot with ggplot2
-p <- ggplot(DEG_10x.big_fil_Border, aes(x = avg_log2FC, y = -log10(p_val+10^(-10000000)), color = color)) +
-  geom_point(alpha = 0.3, size = 2, stroke = 0.2) +
-  scale_color_manual(values = c(`FDR < 0.05` = "#c94c4c",
-                                  `P < 0.05` = "#990000",
-                                  `NS or FC < 0.26` = "gray")) +
-  labs(title = "Border DEG SCZ vs CON",
-       x = expression("log"[2]*" Fold Change"), # update x-axis label
-       y = expression("-log"[10]*" p-value")) +
-  theme_bw(base_size = 14) +
-  theme(plot.title = element_text(size = rel(1.4), hjust = 0.5),
-        axis.title = element_text(size = rel(1.2),
-                                  face = "bold"),
-        axis.text = element_text(size = rel(1))) 
-
-# SCZd gene labels for top significant genes
-top_genes <- subset(DEG_10x.big_fil_Border, p_val< 0.05 & abs(avg_log2FC) > 0.26)
-p + geom_text(data = top_genes, aes(label = Genes), size = 4.5, color = "black", check_overlap = TRUE) +
-  geom_vline(xintercept = c(0.26, -0.26), lty = "dashed") +
-    geom_hline(yintercept = -log10(0.05), lty = "dashed")+
-  guides(color = guide_legend(override.aes = list(stroke = 1))) +
-    theme(legend.position = "none")
-
-
-ggsave("Border_volcano_SCZvsCON_SCT.png", width = 5.5, height = 5)
-ggsave("Border_volcano_SCZvsCON_SCT.eps", width = 5.5, height = 5)
-
-
-
+library(MAST)
+library(edgeR)
+library(limma)
+library(lmerTest)
+library(jsonlite)
+library(scatterpie)
+library(dplyr)              # loaded last so count(), filter() etc. are dplyr's
+library(tidyr)
+
+data_dir <- "Visium"                    # Space Ranger outputs and donor table
+sn_dir   <- "results/snRNAseq"          # snRNA-seq objects (snRNA-seq and astrocyte files), cell2location reference
+libd_dir <- "results/replication"       # LIBD dlPFC per-domain DGE (Replication_LIBD_dlPFC.Rmd), Fig. 2j only
+out_dir  <- "results/Visium"
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+
+region_order <- c("L1", "L2/3", "L5", "L6", "WM", "Astro-GM", "VAC")
+options(future.globals.maxSize = 30 * 1024^3)
+```
+
+## 1. Read the Space Ranger outputs and add section information
+
+```{r read}
+sections <- data.frame(
+  id     = c("C_40", "C_42", "C_43", "C_59", "C_65", "C_66", "Z_17", "Z_19", "Z_27", "Z_38", "Z_41", "Z_47"),
+  donor  = c("CON_40", "CON_42", "CON_43", "CON_59", "CON_65", "CON_66", "SCZ_17", "SCZ_19", "SCZ_27", "SCZ_38", "SCZ_41", "SCZ_47"),
+  folder = c("Old_Visium/40_results", "Old_Visium/42_results", "Old_Visium/43_results", "Old_Visium/59_results",
+             "Visium_Revision/065/outs", "Visium_Revision/066/outs", "Old_Visium/17_results", "Old_Visium/49_results",
+             "Visium_Revision/027/outs", "Old_Visium/38_results", "Visium_Revision/041/outs", "Old_Visium/47_results"),
+  sex    = c("F", "M", "M", "M", "F", "F", "M", "M", "M", "F", "F", "M"),
+  batch  = c("I", "I", "I", "I", "II", "II", "I", "I", "II", "I", "II", "I"))
+
+seu_list <- list()
+for (i in seq_len(nrow(sections))) {
+  folder <- file.path(data_dir, sections$folder[i])
+  obj <- Load10X_Spatial(data.dir = folder, filename = "filtered_feature_bc_matrix.h5", slice = sections$donor[i])
+  obj$Donor <- sections$donor[i]
+  obj$State <- substr(sections$donor[i], 1, 3)
+  obj$Sex   <- sections$sex[i]
+  obj$Batch <- sections$batch[i]
+  # spot array coordinates (columns: in_tissue, array_row, array_col, pixel row, pixel column)
+  pos <- read.csv(file.path(folder, "spatial", "tissue_positions_list.csv"), header = FALSE, row.names = 1)
+  obj$sdimx <- pos[colnames(obj), 3]
+  obj$sdimy <- pos[colnames(obj), 2]
+  obj$sample_id <- sections$id[i]
+  seu_list[[sections$id[i]]] <- obj
+}
+```
+
+## 2. Quality control and SCTransform, per section
+
+Spots were kept with 350–5,000 detected genes and < 40 % mitochondrial reads.
+
+```{r qc}
+for (i in seq_along(seu_list)) {
+  obj <- PercentageFeatureSet(seu_list[[i]], "^MT-", col.name = "percent_mito")
+  seu_list[[i]] <- obj[, obj$nFeature_Spatial > 350 & obj$nFeature_Spatial < 5000 & obj$percent_mito < 40]
+}
+
+seu_list <- lapply(seu_list, SCTransform, assay = "Spatial", vst.flavor = "v2")
+
+# 3,000 features, without mitochondrial and ribosomal genes
+features <- SelectIntegrationFeatures(object.list = seu_list, nfeatures = 5000)
+features <- head(features[!grepl("^(MT-|RPL|RPS|MRPL|MRPS)", features, ignore.case = TRUE)], 3000)
+
+obj <- Merge_Seurat_List(seu_list, merge.data = TRUE, project = "Kubo", add.cell.ids = names(seu_list))
+VariableFeatures(obj) <- features
+obj[["Spatial"]] <- JoinLayers(obj[["Spatial"]])
+```
+
+## 3. BANKSY spatial domains (Fig. 1c, 1d; Extended Data Fig. 1a–c)
+
+BANKSY on relative-count normalised data (lambda 0.2, k_geom 6, neighbourhoods within each section), PCA (30 PCs),
+Harmony on section, UMAP and Louvain clustering (20 dimensions, resolution 0.5).
+
+```{r banksy}
+DefaultAssay(obj) <- "Spatial"
+obj <- NormalizeData(obj, scale.factor = 5000, normalization.method = "RC")
+VariableFeatures(obj) <- features
+
+obj <- RunBanksy(obj, lambda = 0.2, assay = "Spatial", slot = "data", features = "variable",
+                 dimx = "sdimx", dimy = "sdimy", k_geom = 6, group = "sample_id", split.scale = TRUE)
+obj <- RunPCA(obj, assay = "BANKSY", features = rownames(obj), npcs = 30)
+obj <- RunHarmony(obj, group.by.vars = "sample_id", reduction.use = "pca", assay.use = "BANKSY")
+obj <- RunUMAP(obj, dims = 1:20, reduction = "harmony")
+obj <- FindNeighbors(obj, dims = 1:20, reduction = "harmony")
+obj <- FindClusters(obj, resolution = 0.5)
+obj <- PrepSCTFindMarkers(obj)
+
+# clusters 1 and 4 = white matter
+Idents(obj) <- obj$seurat_clusters
+obj <- RenameIdents(obj, "0" = "L2/3", "1" = "WM", "2" = "L5", "3" = "L6", "4" = "WM", "5" = "Astro-GM", "6" = "L1", "7" = "VAC")
+obj$Regions <- factor(Idents(obj), levels = region_order)
+
+# donor covariates (Supplementary Table 1): every diagnosis model uses sex, age, PMI and batch
+donors  <- read.csv(file.path(data_dir, "donor_covariates.csv"))    # Donor, Diagnosis, Sex, Age, PMI
+obj$Age <- donors$Age[match(obj$Donor, donors$Donor)]
+obj$PMI <- donors$PMI[match(obj$Donor, donors$Donor)]
+saveRDS(obj, file.path(out_dir, "seu_merged.rds"))
+
+# spot positions on the tissue image, for the spatial maps
+spots <- do.call(rbind, lapply(Images(obj), function(section) {
+  centroids <- obj@images[[section]]@boundaries$centroids
+  data.frame(barcode = centroids@cells, x = centroids@coords[, "x"], y = -centroids@coords[, "y"], section = section)
+}))
+spots <- cbind(spots, obj@meta.data[spots$barcode, ])
+
+ggplot(spots, aes(x, y, colour = Regions)) + geom_point(size = 0.3) + facet_wrap(~ section, nrow = 2, scales = "free")         # Fig. 1c
+DimPlot(obj, reduction = "umap", group.by = c("Regions", "State"))                                                           # Fig. 1d
+
+# Fig. 1d: share of spots in each domain per group, compared between groups (Spearman correlation over the seven domains)
+domain_share <- prop.table(table(obj$Regions, obj$State), margin = 2)
+domain_share
+cor.test(domain_share[, "CON"], domain_share[, "SCZ"], method = "spearman")
+
+VlnPlot(obj, features = c("nCount_Spatial", "nFeature_Spatial", "percent_mito"), group.by = "Donor", pt.size = 0)            # Extended Data Fig. 1a
+DimPlot(obj, reduction = "umap", group.by = c("seurat_clusters", "State", "Donor", "Batch"))                                 # Extended Data Fig. 1b
+ggplot(spots, aes(x, y, colour = seurat_clusters)) + geom_point(size = 0.3) + facet_wrap(~ section, nrow = 2, scales = "free") # Extended Data Fig. 1c
+```
+
+## 4. Cluster and domain markers (Extended Data Fig. 1d; Fig. 1e)
+
+MAST, each group against all others, on SCT data with sequencing depth, sex, age, diagnosis and batch as covariates
+(diagnosis-adjusted identity markers). Genes in ≥ 20 % of spots, log2 fold change ≥ 0.15, positive markers only.
+
+```{r markers}
+DefaultAssay(obj) <- "SCT"
+marker_genes <- rownames(obj)[!grepl("^MT-|^RP[SL]|^MTR|^LINC|^AL[0-9]", rownames(obj))]
+
+for (grouping in c("seurat_clusters", "Regions")) {
+  Idents(obj) <- obj@meta.data[[grouping]]
+  markers <- FindAllMarkers(obj, test.use = "MAST", latent.vars = c("nCount_Spatial", "Sex", "Age", "State", "Batch"),
+                            assay = "SCT", features = marker_genes, min.pct = 0.2, logfc.threshold = 0.15, only.pos = TRUE)
+  markers$gene <- sub("\\.m0$", "", markers$gene)
+  write.csv(markers, file.path(out_dir, paste0("MAST_markers_", grouping, ".csv")), row.names = FALSE)
+}
+
+# five most specific markers per cluster (specificity = log2FC x -log10 P; each gene kept for its best cluster)
+cluster_markers <- read.csv(file.path(out_dir, "MAST_markers_seurat_clusters.csv"))
+top_markers <- cluster_markers %>%
+  mutate(spec = avg_log2FC * -log10(p_val + 1e-300)) %>%
+  group_by(gene) %>% slice_max(spec, n = 1, with_ties = FALSE) %>%
+  group_by(cluster) %>% slice_max(spec, n = 5, with_ties = FALSE) %>%
+  arrange(cluster, desc(spec))
+DotPlot(obj, features = unique(top_markers$gene), group.by = "seurat_clusters", assay = "SCT") + RotatedAxis()   # Extended Data Fig. 1d
+```
+
+## 5. Laminar marker genes per domain (Fig. 1e, 1f)
+
+Mean SCT expression and percentage of spots > 0 per domain, z-scored across domains for each gene.
+
+```{r laminar-markers}
+laminar_genes <- c("AQP4", "FABP7", "SPARC", "RELN", "CUX2", "HPCAL1", "LAMP5", "ENC1",            # L1, L2/3
+                   "TRABD2A", "PCP4", "FEZF2", "GABRQ", "POU3F1", "VAT1L",                         # L5, L5 ET / von Economo neurons
+                   "THEMIS", "FOXP2", "TLE4", "KRT17", "MBP", "MOBP", "PLP1",                      # L6, WM
+                   "PECAM1", "CLDN5", "FLT1", "PDGFRB", "SLC1A3", "GFAP", "S100B", "ALDH1L1")     # vascular, astrocytes
+expr <- GetAssayData(obj, assay = "SCT", layer = "data")[laminar_genes, ]
+
+dot <- do.call(rbind, lapply(region_order, function(region) {
+  in_region <- which(obj$Regions == region)
+  data.frame(gene = laminar_genes, region = region,
+             mean_expr = Matrix::rowMeans(expr[, in_region]),
+             pct_exp = 100 * Matrix::rowMeans(expr[, in_region] > 0))
+}))
+dot <- dot %>% group_by(gene) %>% mutate(z_expr = as.numeric(scale(mean_expr))) %>% ungroup()
+ggplot(dot, aes(factor(gene, laminar_genes), factor(region, rev(region_order)), size = pct_exp, colour = z_expr)) + geom_point()   # Fig. 1e
+
+# one marker per domain on one CON and one SCZ section
+fig1f_genes <- c("SPARC", "LAMP5", "PCP4", "KRT17", "MBP")
+marker_maps <- cbind(spots[, c("x", "y", "section")], FetchData(obj, vars = fig1f_genes, layer = "data")[spots$barcode, ]) %>%
+  filter(section %in% c("CON_66", "SCZ_19")) %>%
+  pivot_longer(all_of(fig1f_genes), names_to = "gene", values_to = "expression")
+ggplot(marker_maps, aes(x, y, colour = expression)) + geom_point(size = 0.3) + facet_grid(section ~ gene)   # Fig. 1f
+```
+
+## 6. Differential expression, SCZ vs CON, per domain (Fig. 2a, 2b)
+
+MAST (Seurat `FindMarkers`) on all spots of a domain, sequencing depth, sex, age, PMI and batch as covariates; genes in
+≥ 10 % of spots, no fold-change pre-filter. Ribosomal, mitochondrial, heat-shock, non-coding, haemoglobin and housekeeping
+genes are not tested. `avg_log2FC` is Seurat's unadjusted fold change; the covariates enter the P value.
+
+```{r mast}
+housekeeping   <- c("GAPDH", "B2M", "EEF1A1", "EEF1A2", "EEF1G", "EEF2", "FTH1", "FTL", "UBC", "UBA52", "UBB",
+                    "MALAT1", "NEAT1", "XIST", "KCNQ1OT1", "HSP90AA1", "HSP90AB1",
+                    "HBA1", "HBA2", "HBB", "HBD", "HBG1", "HBG2", "ALAS2")
+artifact_regex <- "^(RPL|RPS|MRPL|MRPS|MT-|MTRNR|HSPA|HSPB|EIF[0-9]|ENSG|LINC|MIR[0-9])|-(AS|IT)[0-9]+$"
+keep_gene <- function(genes) genes[!genes %in% housekeeping & !grepl(artifact_regex, genes)]
+
+DefaultAssay(obj) <- "SCT"
+results <- list()
+for (domain in region_order) {
+  scz_spots <- colnames(obj)[obj$Regions == domain & obj$State == "SCZ"]
+  con_spots <- colnames(obj)[obj$Regions == domain & obj$State == "CON"]
+  if (length(scz_spots) < 20 || length(con_spots) < 20) next
+  res <- FindMarkers(obj, ident.1 = scz_spots, ident.2 = con_spots, test.use = "MAST",
+                     latent.vars = c("nCount_Spatial", "Sex", "Age", "PMI", "Batch"), assay = "SCT",
+                     features = keep_gene(rownames(obj)), min.pct = 0.1, logfc.threshold = 0)
+  res$gene   <- rownames(res)
+  res$domain <- domain
+  results[[domain]] <- res
+}
+mast <- bind_rows(results)
+write.csv(mast, file.path(out_dir, "MAST_SCZvsCON_all.csv"), row.names = FALSE)   # Supplementary Table 4
+
+# Fig. 2a: DEGs (adjusted P < 0.05, |log2FC| > log2 1.2) per domain, drawn as an UpSet plot
+degs <- mast %>% filter(p_val_adj < 0.05, abs(avg_log2FC) > log2(1.2))
+write_json(split(degs$gene, degs$domain)[region_order], file.path(out_dir, "Fig2a_sets.json"))
+
+# Fig. 2b: every gene per domain; highlighted: adjusted P < 0.01 and |log2FC| > log2 1.2
+highlighted <- mast %>% filter(p_val_adj < 0.01, abs(avg_log2FC) > log2(1.2))
+ggplot(mast, aes(factor(domain, region_order), avg_log2FC)) +
+  geom_jitter(colour = "grey80", width = 0.15) +
+  geom_jitter(data = highlighted, aes(colour = avg_log2FC > 0), width = 0.15)   # Fig. 2b
+```
+
+The UpSet plot shows all intersections of nine or more genes plus the all-domain and VAC-only sets:
+
+```{bash upset, eval = FALSE}
+python fig2a_render_upset.py results/Visium/Fig2a_sets.json min9plus2 results/Visium/Fig2a_upset    # Fig. 2a
+```
+
+## 7. Donor pseudobulk per domain (Fig. 2f)
+
+Counts summed per donor and domain (groups with ≥ 20 spots), limma-voom `~ State + Sex + Age + PMI + Batch`
+(covariates that do not vary within a domain are dropped). Fig. 2f shows reactive-astrocyte genes that pass the nominal
+pseudobulk test in the same direction as MAST.
+
+```{r pseudobulk}
+counts <- GetAssayData(obj, assay = "Spatial", layer = "counts")
+group  <- factor(paste(obj$Donor, obj$Regions, sep = "__"))
+pseudobulk <- as.matrix(counts %*% Matrix::sparse.model.matrix(~ 0 + group))
+colnames(pseudobulk) <- levels(group)
+
+pb_info <- obj@meta.data %>%
+  count(Donor, Regions, State, Sex, Age, PMI, Batch, name = "n_spots") %>%
+  mutate(group = paste(Donor, Regions, sep = "__"))
+pb_info <- pb_info[match(colnames(pseudobulk), pb_info$group), ]
+saveRDS(list(counts = pseudobulk, coldata = pb_info), file.path(out_dir, "pseudobulk_counts.rds"))   # read by AD_comparison.Rmd
+
+results <- list()
+for (domain in region_order) {
+  keep <- pb_info$Regions == domain & pb_info$n_spots >= 20
+  info <- pb_info[keep, ]
+  if (sum(info$State == "CON") < 3 || sum(info$State == "SCZ") < 3) next
+  y <- DGEList(counts = pseudobulk[keep_gene(rownames(pseudobulk)), keep])
+  y <- y[filterByExpr(y, group = info$State), , keep.lib.sizes = FALSE]
+  y <- calcNormFactors(y)
+  covariates <- Filter(function(cv) length(unique(info[[cv]])) > 1, c("Sex", "Age", "PMI", "Batch"))
+  design <- model.matrix(reformulate(c("State", covariates)), data = info)
+  fit <- eBayes(lmFit(voom(y, design), design))
+  tt  <- topTable(fit, coef = "StateSCZ", number = Inf, sort.by = "none")
+  results[[domain]] <- data.frame(domain = domain, gene = rownames(tt), pb_log2FC = tt$logFC, pb_p = tt$P.Value, pb_padj = tt$adj.P.Val)
+}
+
+pb_merged <- mast %>%
+  select(domain, gene, mast_log2FC = avg_log2FC, mast_padj = p_val_adj) %>%
+  left_join(bind_rows(results), by = c("domain", "gene")) %>%
+  mutate(pb_confirmed = !is.na(pb_padj) & pb_padj < 0.05 & sign(pb_log2FC) == sign(mast_log2FC),   # ** in Fig. 2f
+         pb_nominal   = !is.na(pb_p) & pb_p < 0.05 & sign(pb_log2FC) == sign(mast_log2FC))         # *  in Fig. 2f
+write.csv(pb_merged, file.path(out_dir, "pb_confirmation_merged.csv"), row.names = FALSE)   # Supplementary Table 4b
+
+fig2f_genes <- c("CP", "CHI3L2", "S100A6", "APLNR", "S100A10", "DEPP1", "SERPINA3", "GFAP", "CD44", "VIM")
+log_cpm <- cpm(pseudobulk, log = TRUE, prior.count = 1)
+trajectories <- data.frame(pb_info, t(log_cpm[fig2f_genes, pb_info$group]), check.names = FALSE) %>%
+  filter(n_spots >= 20) %>%
+  pivot_longer(all_of(fig2f_genes), names_to = "gene", values_to = "logCPM")
+ggplot(trajectories, aes(factor(Regions, region_order), logCPM, colour = State)) +
+  stat_summary(fun.data = mean_se) + facet_wrap(~ gene, scales = "free_y", nrow = 2)   # Fig. 2f (mean ± s.e.m. of donors)
+```
+
+## 8. Astrocyte reactive and microglial activation programmes (Fig. 2g, 2h)
+
+Per-spot module scores (`AddModuleScore`). Effect size: Cliff's delta on the per-donor median score in each domain.
+Test: per-domain linear mixed model on spots, `score ~ State + Sex + Age + PMI + Batch + (1 | Donor)`, BH over the 7 domains.
+
+```{r programmes}
+reactive_genes <- c("GFAP", "VIM", "SERPINA3", "CD44", "CHI3L1", "CHI3L2", "C3", "TIMP1", "CP", "OSMR",
+                    "STC1", "CXCL14", "IFI6", "AQP1", "AQP4", "TNC", "HSPB1", "A2M", "GBP2", "EMP1")
+microglial_genes <- c("C1QA", "C1QB", "C1QC", "C3", "CD74", "HLA-DRA", "HLA-A", "CTSB", "SPP1", "IFI6", "IFITM3")
+
+obj <- AddModuleScore(obj, features = list(intersect(reactive_genes, rownames(obj))), name = "Reactive", assay = "SCT")
+obj <- AddModuleScore(obj, features = list(intersect(microglial_genes, rownames(obj))), name = "Micro", assay = "SCT")
+scores <- obj@meta.data
+spots$Reactive <- scores[spots$barcode, "Reactive1"]
+spots$Micro    <- scores[spots$barcode, "Micro1"]
+write.csv(spots[, c("barcode", "Donor", "State", "Regions", "Reactive", "Micro")], file.path(out_dir, "module_scores_per_spot.csv"), row.names = FALSE)
+
+cliff <- function(con, scz) mean(sign(outer(scz, con, "-")))
+
+for (programme in c("Reactive1", "Micro1")) {
+  scores$score <- scores[[programme]]
+  donor_medians <- scores %>% group_by(Donor, Regions, State) %>% summarise(score = median(score), .groups = "drop")
+  effect <- donor_medians %>% group_by(Regions) %>% summarise(cliff_delta = cliff(score[State == "CON"], score[State == "SCZ"]))
+  lmm <- do.call(rbind, lapply(region_order, function(region) {
+    fit <- lmer(score ~ State + Sex + Age + PMI + Batch + (1 | Donor), data = scores[scores$Regions == region, ], REML = TRUE)
+    data.frame(Regions = region, delta = coef(summary(fit))["StateSCZ", "Estimate"], p = coef(summary(fit))["StateSCZ", "Pr(>|t|)"])
+  }))
+  lmm$fdr <- p.adjust(lmm$p, "BH")
+  write.csv(left_join(lmm, effect, by = "Regions"), file.path(out_dir, paste0(programme, "_by_domain.csv")), row.names = FALSE)
+  print(ggplot(donor_medians, aes(Regions, score, fill = State)) + geom_boxplot())   # Fig. 2g (Reactive1), Fig. 2h (Micro1)
+}
+
+ggplot(filter(spots, section %in% c("CON_66", "SCZ_19")), aes(x, y, colour = Reactive)) + geom_point(size = 0.3) + facet_wrap(~ section)   # Fig. 2g
+ggplot(filter(spots, section %in% c("CON_66", "SCZ_19")), aes(x, y, colour = Micro)) + geom_point(size = 0.3) + facet_wrap(~ section)      # Fig. 2h
+```
+
+## 9. Replication in the LIBD dlPFC cohort, gene by gene (Fig. 2j)
+
+Per-layer fold changes of the programme genes in our ACC MAST table against the LIBD dlPFC pseudobulk DGE
+(processed in the replication file; its L2/3/4 domain is matched to our L2/3).
+
+```{r crosscohort}
+libd <- read.csv(file.path(libd_dir, "libd_pseudobulk_DE_by_domain.csv"))
+libd$layer[libd$layer == "L2/3/4"] <- "L2/3"
+layers <- c("L1", "L2/3", "L5", "L6", "WM")
+
+for (genes in list(reactive_genes, microglial_genes)) {
+  acc <- mast %>% filter(domain %in% layers, gene %in% genes) %>% transmute(gene, layer = domain, acc_lfc = avg_log2FC)
+  lib <- libd %>% filter(layer %in% layers, gene %in% genes) %>% group_by(gene, layer) %>% summarise(lib_lfc = mean(logFC), .groups = "drop")
+  pairs <- inner_join(acc, lib, by = c("gene", "layer"))
+  print(pairs %>% group_by(layer) %>% summarise(pct_same_direction = 100 * mean(sign(acc_lfc) == sign(lib_lfc)), rho = cor(acc_lfc, lib_lfc, method = "spearman")))
+  print(ggplot(pairs, aes(acc_lfc, lib_lfc, label = gene)) + geom_point() + geom_text(size = 2) + facet_wrap(~ layer))   # Fig. 2j (left: astrocyte, right: microglial)
+}
+```
+
+## 10. cell2location of the main cell types (Fig. 2i)
+
+Reference: snRNA-seq nuclei with their broad Azimuth types (OPC merged into the oligodendrocyte lineage, because the OPC and
+astrocyte signatures are collinear at spot resolution), up to 3,000 nuclei per type. Query: all spots.
+
+```{r c2l-main-prep}
+write_bundle <- function(counts, meta, prefix) {
+  Matrix::writeMM(as(counts, "CsparseMatrix"), paste0(prefix, "_matrix.mtx"))
+  writeLines(rownames(counts), paste0(prefix, "_genes.tsv"))
+  writeLines(colnames(counts), paste0(prefix, "_barcodes.tsv"))
+  write.csv(meta, paste0(prefix, "_meta.csv"))
+}
+
+sn <- readRDS(file.path(sn_dir, "SCZ_combined_multiRNA_sgl_fil.rds"))
+DefaultAssay(sn) <- "RNA"
+sn$c2l_label <- as.character(sn$new_annotation)
+sn$c2l_label[sn$c2l_label == "OPC"] <- "Oligo"
+
+set.seed(42)
+ref_cells <- unlist(lapply(split(colnames(sn), sn$c2l_label), function(cells) if (length(cells) <= 3000) cells else sample(cells, 3000)))
+c2l_main <- file.path(out_dir, "cell2location_MAIN")
+dir.create(c2l_main, showWarnings = FALSE)
+write_bundle(GetAssayData(sn, assay = "RNA", layer = "counts")[, ref_cells], sn@meta.data[ref_cells, c("c2l_label", "Diagnosis", "Donor")],
+             file.path(c2l_main, "sc_ref"))
+write_bundle(GetAssayData(obj, assay = "Spatial", layer = "counts"), obj@meta.data[, c("Regions", "State", "Donor", "Batch", "nCount_Spatial")],
+             file.path(c2l_main, "visium"))
+```
+
+Reference signatures (negative-binomial regression, donor as batch) and spatial mapping (10 cells per spot,
+detection alpha 20); output: 5 % quantile of the posterior cell abundance per spot. CPU run.
+
+```{python c2l-run, eval = FALSE}
+import pandas as pd
+import scanpy as sc
+from cell2location.models import RegressionModel, Cell2location
+from cell2location.utils.filtering import filter_genes
+
+def read_bundle(prefix):
+    adata = sc.read_mtx(prefix + "_matrix.mtx").T
+    adata.var_names = [line.strip() for line in open(prefix + "_genes.tsv")]
+    adata.obs_names = [line.strip() for line in open(prefix + "_barcodes.tsv")]
+    adata.obs = pd.read_csv(prefix + "_meta.csv", index_col = 0).reindex(adata.obs_names)
+    adata.var_names_make_unique()
+    return adata
+
+def run_cell2location(folder):
+    ref = read_bundle(folder + "/sc_ref")
+    ref = ref[:, filter_genes(ref, cell_count_cutoff = 5, cell_percentage_cutoff2 = 0.03, nonz_mean_cutoff = 1.12)].copy()
+    RegressionModel.setup_anndata(adata = ref, labels_key = "c2l_label", batch_key = "Donor")
+    model = RegressionModel(ref)
+    model.train(max_epochs = 250, accelerator = "cpu")
+    ref = model.export_posterior(ref, sample_kwargs = {"num_samples": 1000, "accelerator": "cpu"})
+    types = ref.uns["mod"]["factor_names"]
+    signatures = ref.varm["means_per_cluster_mu_fg"][[f"means_per_cluster_mu_fg_{t}" for t in types]].copy()
+    signatures.columns = types
+
+    vis = read_bundle(folder + "/visium")
+    shared = [g for g in vis.var_names if g in signatures.index]
+    vis = vis[:, shared].copy()
+    Cell2location.setup_anndata(adata = vis)
+    model = Cell2location(vis, cell_state_df = signatures.loc[shared], N_cells_per_location = 10, detection_alpha = 20)
+    model.train(max_epochs = 3000, batch_size = None, train_size = 1, accelerator = "cpu")
+    vis = model.export_posterior(vis, sample_kwargs = {"num_samples": 1000, "batch_size": model.adata.n_obs, "accelerator": "cpu"})
+    q05 = vis.obsm["q05_cell_abundance_w_sf"].copy()
+    q05.columns = [c.replace("q05cell_abundance_w_sf_", "") for c in q05.columns]
+    q05.join(vis.obs[["Regions", "State", "Donor", "Batch"]]).to_csv(folder + "/abundance_q05.csv", index_label = "spot_id")
+
+run_cell2location("results/Visium/cell2location_MAIN")
+```
+
+Per-spot fractions of the cell-type abundances, averaged per donor and domain (donor-domain groups with ≥ 20 spots).
+Per domain and type: Cliff's delta, exact permutation test on the difference of donor means, and Wilcoxon test.
+
+```{r c2l-main-composition}
+abundance <- read.csv(file.path(c2l_main, "abundance_q05.csv"), check.names = FALSE)
+names(abundance)[names(abundance) == "Pericytes"] <- "VLMC"
+main_types <- intersect(c("Astro", "Micro-PVM", "Oligo", "Neuron_Ex", "Neuron_Inh", "OPC", "Endo", "VLMC"), names(abundance))
+abundance  <- abundance[rowSums(abundance[, main_types]) > 0, ]
+abundance[, main_types] <- abundance[, main_types] / rowSums(abundance[, main_types])
+
+composition <- abundance %>%
+  group_by(Donor, State, Regions) %>%
+  summarise(across(all_of(main_types), mean), n_spots = n(), .groups = "drop") %>%
+  filter(n_spots >= 20)
+
+# exact two-sided permutation test on the difference of donor means (all 924 relabellings at 6 vs 6)
+perm_p <- function(con, scz) {
+  values <- c(con, scz)
+  observed <- mean(scz) - mean(con)
+  relabelled <- apply(combn(length(values), length(scz)), 2, function(ix) mean(values[ix]) - mean(values[-ix]))
+  mean(abs(relabelled) >= abs(observed) - 1e-12)
+}
+
+composition_stats <- list()
+for (region in region_order) for (type in main_types) {
+  d <- filter(composition, Regions == region)
+  con <- d[[type]][d$State == "CON"]
+  scz <- d[[type]][d$State == "SCZ"]
+  if (length(con) < 3 || length(scz) < 3) next
+  composition_stats[[paste(region, type)]] <- data.frame(Regions = region, cell_type = type, cliff_delta = cliff(con, scz),
+                                                         p_perm = perm_p(con, scz), p_wilcox = wilcox.test(scz, con)$p.value)
+}
+composition_stats <- bind_rows(composition_stats)
+
+shown_types <- c("Astro", "Micro-PVM", "Oligo", "Neuron_Ex", "Neuron_Inh")      # the five classes drawn in Fig. 2i
+
+composition %>%
+  pivot_longer(all_of(shown_types), names_to = "cell_type", values_to = "fraction") %>%
+  ggplot(aes(factor(Regions, region_order), fraction, colour = State)) +
+  stat_summary(fun.data = mean_se) + facet_wrap(~ cell_type, scales = "free_y")   # Fig. 2i
+```
+
+## 11. cell2location of the L1 domain with six cell types (Fig. 5f)
+
+Reference restricted to six types: astrocytes split into the six subtypes from the astrocyte object (the `L1` subtype is the
+interlaminar astrocyte, ILA), excitatory neurons split into L2/3 IT and deeper types, VLMC taken out by Azimuth subclass; then
+only Endo, L1, Neuron_Inh, L2/3 IT, Neuron_Ex_deep and Micro-PVM are kept (up to 2,000 nuclei each). Query: L1-domain spots.
+
+```{r c2l-l1-prep}
+astro <- readRDS(file.path(sn_dir, "SCZ_combined_multiRNA_sgl_fil_Astro.rds"))
+same_barcode <- function(x) sub("^.*?ACC_", "ACC_", x)              # the two objects prefix barcodes differently
+subtype <- setNames(as.character(astro$Astro_Subtypes), same_barcode(colnames(astro)))
+
+label <- as.character(sn$new_annotation)
+is_astro <- label == "Astro" & same_barcode(colnames(sn)) %in% names(subtype)
+label[is_astro] <- subtype[same_barcode(colnames(sn))[is_astro]]
+label[label == "Neuron_Ex" & sn$predicted.subclass == "L2/3 IT"] <- "L2/3 IT"
+label[label == "Neuron_Ex" & sn$predicted.subclass != "L2/3 IT"] <- "Neuron_Ex_deep"
+label[sn$predicted.subclass == "VLMC"] <- "VLMC"
+sn$c2l_label <- label
+
+l1_types <- c("Endo", "L1", "Neuron_Inh", "L2/3 IT", "Neuron_Ex_deep", "Micro-PVM")
+kept <- colnames(sn)[sn$c2l_label %in% l1_types]
+set.seed(42)
+ref_cells <- unlist(lapply(split(kept, sn$c2l_label[kept]), function(cells) if (length(cells) <= 2000) cells else sample(cells, 2000)))
+l1_spots  <- colnames(obj)[obj$Regions == "L1"]
+
+c2l_l1 <- file.path(out_dir, "cell2location_L1")
+dir.create(c2l_l1, showWarnings = FALSE)
+write_bundle(GetAssayData(sn, assay = "RNA", layer = "counts")[, ref_cells], sn@meta.data[ref_cells, c("c2l_label", "Diagnosis", "Donor")],
+             file.path(c2l_l1, "sc_ref"))
+write_bundle(GetAssayData(obj, assay = "Spatial", layer = "counts")[, l1_spots], obj@meta.data[l1_spots, c("Regions", "State", "Donor", "Batch", "nCount_Spatial")],
+             file.path(c2l_l1, "visium"))
+```
+
+```{python c2l-l1-run, eval = FALSE}
+run_cell2location("results/Visium/cell2location_L1")      # same settings as section 10
+```
+
+Fraction of each type in each L1 spot, averaged per donor. Per type: Cliff's delta, exact Wilcoxon and exact permutation tests.
+Whole-composition test: PERMANOVA on Bray–Curtis distances between donors (2,000 permutations).
+
+```{r c2l-l1-composition}
+l1 <- read.csv(file.path(c2l_l1, "abundance_q05.csv"), check.names = FALSE)
+l1[, l1_types] <- l1[, l1_types] / rowSums(l1[, l1_types])
+
+l1_donors <- l1 %>%
+  group_by(Donor, State) %>%
+  summarise(across(all_of(l1_types), mean), n_spots = n(), .groups = "drop")
+
+l1_stats <- do.call(rbind, lapply(l1_types, function(type) {
+  con <- l1_donors[[type]][l1_donors$State == "CON"]
+  scz <- l1_donors[[type]][l1_donors$State == "SCZ"]
+  data.frame(cell_type = type, cliff_delta = cliff(con, scz), p_wilcoxon = wilcox.test(scz, con)$p.value, p_perm = perm_p(con, scz))
+}))
+
+permanova <- vegan::adonis2(as.matrix(l1_donors[, l1_types]) ~ State, data = l1_donors, method = "bray", permutations = 2000)
+
+l1_donors %>%
+  pivot_longer(all_of(l1_types), names_to = "cell_type", values_to = "fraction") %>%
+  ggplot(aes(factor(cell_type, l1_types), fraction, fill = State)) + geom_boxplot()   # Fig. 5f (right; L1 = ILA)
+
+pies <- spots %>% filter(section == "CON_66") %>% inner_join(l1[, c("spot_id", l1_types)], by = c("barcode" = "spot_id"))
+names(pies) <- make.names(names(pies))
+ggplot() +
+  geom_point(data = filter(spots, section == "CON_66", Regions != "L1"), aes(x, y), colour = "grey90", size = 0.4) +
+  geom_scatterpie(data = pies, aes(x, y), cols = make.names(l1_types), pie_scale = 0.5) + coord_fixed()   # Fig. 5f (left)
 ```

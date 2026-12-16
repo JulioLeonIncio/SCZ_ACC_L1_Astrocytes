@@ -1,0 +1,239 @@
+---
+title: "Schizophrenia common-variant risk across ACC cell types: MAGMA gene-property analysis and scDRS"
+author: "J. Leon"
+output: html_document
+---
+
+Do the genes that carry schizophrenia (SCZ) common-variant risk concentrate in particular cell types of the anterior cingulate cortex?
+Two complementary tests on the 14-donor snRNA-seq object (Synapse syn61253365):
+MAGMA gene-property analysis (one regression per cell type on its expression specificity) and scDRS (a risk score for every nucleus).
+
+GWAS: PGC3 SCZ, European-ancestry summary statistics (Trubetskoy et al. 2022). LD reference: 1000 Genomes EUR (MAGMA website).
+Gene locations: NCBI37.3 (MAGMA website). MAGMA 1.10 and scDRS were run from the command line / Python; the rest in R.
+
+Figures: Fig. 3d, 3e, 6a.
+
+```{r setup}
+library(Seurat)
+library(Matrix)
+library(data.table)
+library(dplyr)
+library(ggplot2)
+
+sn_dir   <- "results/snRNAseq"                  # processed snRNA-seq objects (see sn_RNA_seq_analysis_DGE.Rmd)
+gwas_dir <- "gwas"                              # PGC3 summary statistics, NCBI37.3.gene.loc, g1000_eur/, magma
+out_dir  <- "results/GWAS"
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+
+fine_order <- c("L2/3 IT", "L5 IT", "L5 ET/NP", "L6 CT", "L6 IT", "L6b", "PVALB", "SST", "VIP", "LAMP5", "SNCG",
+                "Astro", "Oligo", "OPC", "Micro-PVM", "Endo", "VLMC")
+astro_subtypes <- c("ILA", "GM_I", "GM_II", "GM_III", "GM_IV", "WM")
+```
+
+## 1. Mean expression per cell type
+
+The 17 cell types of Fig. 3a; nuclei with an Azimuth subclass score < 0.5 are left out.
+
+```{r mean-expression}
+obj <- readRDS(file.path(sn_dir, "SCZ_combined_multiRNA_sgl_fil.rds"))
+DefaultAssay(obj) <- "RNA"
+obj <- JoinLayers(obj, assay = "RNA")
+obj <- NormalizeData(obj, assay = "RNA")
+
+fine_types <- c(
+  "L2/3 IT" = "L2/3 IT", "L5 IT" = "L5 IT", "L5 ET" = "L5 ET/NP", "L5/6 NP" = "L5 ET/NP",
+  "L6 CT" = "L6 CT", "L6 IT" = "L6 IT", "L6 IT Car3" = "L6 IT", "L6b" = "L6b",
+  "Pvalb" = "PVALB", "Sst" = "SST", "Sst Chodl" = "SST", "Vip" = "VIP", "Lamp5" = "LAMP5", "Sncg" = "SNCG",
+  "Astro" = "Astro", "Oligo" = "Oligo", "OPC" = "OPC", "Micro-PVM" = "Micro-PVM", "Endo" = "Endo", "VLMC" = "VLMC")
+obj$fine  <- unname(fine_types[as.character(obj$predicted.subclass)])
+obj$broad <- as.character(obj$new_annotation)
+obj <- subset(obj, subset = predicted.subclass.score >= 0.5)
+
+lognorm <- GetAssayData(obj, assay = "RNA", layer = "data")
+mean_expr <- sapply(fine_order, function(type) Matrix::rowMeans(lognorm[, obj$fine == type, drop = FALSE]))
+```
+
+## 2. MAGMA input files: SNP locations, gene IDs and cell-type specificity
+
+Specificity of a gene for a cell type = its mean expression in that type divided by the sum over all types.
+
+```{r magma-input}
+sumstats <- fread(file.path(gwas_dir, "PGC3_SCZ_eur.vcf.tsv.gz"))
+fwrite(sumstats[, .(ID, CHROM, POS)], file.path(gwas_dir, "scz.snploc"), sep = " ", col.names = FALSE)
+
+genes <- fread(file.path(gwas_dir, "NCBI37.3.gene.loc"), header = FALSE)
+setnames(genes, 1:6, c("entrez", "chr", "start", "stop", "strand", "symbol"))
+
+make_specificity <- function(mean_expr) {
+  mean_expr[!is.finite(mean_expr)] <- 0
+  spec <- mean_expr / pmax(rowSums(mean_expr), 1e-12)
+  entrez <- genes$entrez[match(rownames(spec), genes$symbol)]
+  keep <- !is.na(entrez) & !duplicated(entrez)              # MAGMA works on Entrez IDs
+  spec <- spec[keep, ]
+  covar <- data.frame(GENE = entrez[keep], spec, check.names = FALSE)
+  colnames(covar) <- c("GENE", gsub("[ /]", "_", colnames(spec)))   # no spaces or slashes in MAGMA names
+  covar
+}
+
+fwrite(make_specificity(mean_expr), file.path(gwas_dir, "ctd_specificity.cov"), sep = "\t")
+```
+
+## 3. MAGMA gene analysis and gene-property analysis (Fig. 3d, left)
+
+SNPs are assigned to a gene within 10 kb upstream or downstream; gene-level Z from the PGC3 P values with 1000 Genomes EUR LD.
+The gene-property analysis regresses gene Z on each cell type's specificity. With several cell types in one covariate file,
+MAGMA (no `--model` option) fits one single-variable model per cell type: these marginal models are what Fig. 3d shows.
+
+```{bash magma, eval = FALSE}
+cd gwas
+magma --annotate window=10,10 --snp-loc scz.snploc --gene-loc NCBI37.3.gene.loc --out scz
+
+zcat < PGC3_SCZ_eur.vcf.tsv.gz | grep -v '^##' > scz.pval.txt          # drop the metadata lines
+magma --bfile g1000_eur/g1000_eur --pval scz.pval.txt use=ID,PVAL ncol=NEFF --gene-annot scz.genes.annot --out scz
+
+magma --gene-results scz.genes.raw --gene-covar ctd_specificity.cov --out scz_celltype
+```
+
+## 4. scDRS risk score per nucleus (Fig. 3d, right)
+
+Gene set: the 1,000 genes with the highest positive MAGMA gene Z that are measured in the snRNA-seq data, weighted by Z.
+
+```{r scdrs-export}
+writeMM(GetAssayData(obj, assay = "RNA", layer = "counts"), file.path(out_dir, "counts.mtx"))
+writeLines(rownames(obj), file.path(out_dir, "genes.txt"))
+fwrite(data.frame(barcode = colnames(obj), fine = obj$fine, broad = obj$broad,
+                  Donor = obj$Donor, Diagnosis = obj$Diagnosis), file.path(out_dir, "nuclei.csv"))
+fwrite(genes[, .(entrez, symbol)], file.path(gwas_dir, "symbol_entrez.csv"))
+```
+
+```{python scdrs, eval = FALSE}
+import pandas as pd, scanpy as sc, scipy.io, scdrs
+
+adata = sc.AnnData(X = scipy.io.mmread("results/GWAS/counts.mtx").tocsr().T,
+                   obs = pd.read_csv("results/GWAS/nuclei.csv", index_col = "barcode"),
+                   var = pd.DataFrame(index = [g.strip() for g in open("results/GWAS/genes.txt")]))
+sc.pp.normalize_total(adata, target_sum = 1e4)
+sc.pp.log1p(adata)
+
+magma = pd.read_csv("gwas/scz.genes.out", sep = r"\s+")
+ids = pd.read_csv("gwas/symbol_entrez.csv")
+magma["symbol"] = magma["GENE"].astype(str).map(dict(zip(ids.entrez.astype(str), ids.symbol)))
+magma = magma.dropna(subset = ["symbol"]).query("ZSTAT > 0").sort_values("ZSTAT", ascending = False)
+top = magma[magma["symbol"].isin(adata.var_names)].head(1000)
+
+adata.obs["n_genes"] = (adata.X > 0).sum(1)
+scdrs.preprocess(adata, cov = adata.obs[["n_genes"]].astype(float), n_mean_bin = 20, n_var_bin = 20)
+scores = scdrs.score_cell(adata, top["symbol"].tolist(), gene_weight = top["ZSTAT"].tolist(), ctrl_match_key = "mean_var",
+                          n_ctrl = 1000, weight_opt = "vs", return_ctrl_norm_score = True)
+scores[["norm_score", "pval"]].assign(fine = adata.obs["fine"].values, broad = adata.obs["broad"].values,
+    Donor = adata.obs["Donor"].values).to_csv("results/GWAS/scdrs_cell_scores.csv", index_label = "barcode")
+
+# scDRS group analysis across the cell types (Monte Carlo association test per type)
+groups = scdrs.method.downstream_group_analysis(adata = adata, df_full_score = scores, group_cols = ["fine"])["fine"]
+groups.to_csv("results/GWAS/scdrs_group_by_celltype.csv")
+```
+
+## 5. Cell-type enrichment of SCZ risk (Fig. 3d)
+
+MAGMA: Benjamini–Hochberg over the 17 cell types; * = FDR < 0.05 with a positive beta.
+scDRS: mean score per donor and cell type (donor–type pairs with ≥ 10 nuclei), then mean ± s.e.m. across donors;
+the label is the % of nuclei significant at FDR < 0.1 (BH over all nuclei).
+
+```{r fig3d}
+magma_names <- setNames(fine_order, gsub("[ /]", "_", fine_order))
+magma_ct <- fread(file.path(gwas_dir, "scz_celltype.gsa.out"), skip = "VARIABLE")
+magma_ct <- magma_ct[, .(fine = magma_names[VARIABLE], beta = BETA, se = SE, p = P)][!is.na(fine)]
+magma_ct[, FDR := p.adjust(p, "BH")]
+magma_ct[, star := ifelse(FDR < 0.05 & beta > 0, "*", "")]
+magma_ct[, fine := factor(fine, levels = rev(fine_order))]
+
+scores <- fread(file.path(out_dir, "scdrs_cell_scores.csv"))
+scores[, significant := p.adjust(pmin(pmax(pval, 1e-6), 1), "BH") < 0.1]
+
+per_donor <- scores[, .(donor_mean = mean(norm_score), n_nuclei = .N), by = .(fine, Donor)][n_nuclei >= 10]
+scdrs_ct  <- per_donor[, .(mean = mean(donor_mean), sem = sd(donor_mean) / sqrt(.N)), by = fine]
+scdrs_ct  <- merge(scdrs_ct, scores[, .(pct_sig = 100 * mean(significant)), by = fine], by = "fine")
+scdrs_ct[, fine := factor(fine, levels = rev(fine_order))]
+
+ggplot(magma_ct, aes(beta, fine)) + geom_pointrange(aes(xmin = beta - se, xmax = beta + se)) + geom_text(aes(label = star), nudge_y = 0.3)   # Fig. 3d, left
+ggplot(scdrs_ct, aes(mean, fine)) + geom_pointrange(aes(xmin = mean - sem, xmax = mean + sem)) + geom_text(aes(label = sprintf("%.0f%%", pct_sig)), x = max(scdrs_ct$mean) + 1)   # Fig. 3d, right
+```
+
+## 6. Top SCZ risk genes and their expression per cell type (Fig. 3e)
+
+Rule, fixed before plotting: rank all genes by MAGMA gene Z, drop the extended MHC (chr6:25–34 Mb, GRCh37),
+keep genes measured in the snRNA-seq object, take the first 26. No expression or function filter.
+
+```{r fig3e}
+gene_z <- fread(file.path(gwas_dir, "scz.genes.out"))
+gene_z[, symbol := genes$symbol[match(GENE, genes$entrez)]]
+gene_z[, xMHC := CHR == 6 & STOP >= 25e6 & START <= 34e6]
+
+risk_genes <- gene_z[xMHC == FALSE & symbol %in% rownames(obj)][order(-ZSTAT)][1:26, .(symbol, CHR, Z = ZSTAT, P)]
+fwrite(risk_genes, file.path(out_dir, "top26_risk_genes.csv"))
+
+risk_expr <- rbindlist(lapply(fine_order, function(type) {
+  x <- lognorm[risk_genes$symbol, obj$fine == type, drop = FALSE]
+  data.table(gene = risk_genes$symbol, fine = type, mean = Matrix::rowMeans(x), pct = 100 * Matrix::rowMeans(x > 0))
+}))
+risk_expr[, z := as.numeric(scale(mean)), by = gene]        # row z-score across cell types
+risk_expr[, z := pmax(pmin(z, 2), -2)]
+risk_expr[, gene := factor(gene, levels = rev(risk_genes$symbol))]
+risk_expr[, fine := factor(fine, levels = fine_order)]
+
+ggplot(risk_genes, aes(Z, factor(symbol, levels = rev(symbol)))) + geom_col()   # Fig. 3e, left
+ggplot(risk_expr, aes(fine, gene, size = pct, colour = z)) + geom_point() + scale_colour_gradient2()   # Fig. 3e, right
+```
+
+## 7. Astrocyte subtypes: MAGMA and scDRS with astrocytes split in six (Fig. 6a)
+
+Same analyses with the astrocyte column replaced by the six astrocyte subtypes (ILA = L1 astrocytes; Fig. 4):
+22 cell types in one specificity file. The MAGMA gene Z and the scDRS scores of each nucleus are reused, not recomputed.
+
+```{r astro-input}
+astro <- readRDS(file.path(sn_dir, "SCZ_combined_multiRNA_sgl_fil_Astro.rds"))
+DefaultAssay(astro) <- "RNA"
+astro <- JoinLayers(astro, assay = "RNA")
+astro <- NormalizeData(astro, assay = "RNA")
+
+astro$subtype <- as.character(astro$Astro_Subtypes)
+astro$subtype[astro$subtype == "L1"] <- "ILA"
+astro_barcodes <- data.table(barcode = sub("^[0-9]+[zc]_", "", colnames(astro)),   # drop the donor prefix of this object
+                             astro_subtype = astro$subtype)
+
+astro_lognorm <- GetAssayData(astro, assay = "RNA", layer = "data")
+astro_mean <- sapply(astro_subtypes, function(s) Matrix::rowMeans(astro_lognorm[, astro$subtype == s, drop = FALSE]))
+
+common <- intersect(rownames(mean_expr), rownames(astro_mean))
+mean_expr_22 <- cbind(mean_expr[common, setdiff(fine_order, "Astro")], astro_mean[common, ])
+fwrite(make_specificity(mean_expr_22), file.path(gwas_dir, "ctd_specificity_astrosub.cov"), sep = "\t")
+```
+
+```{bash magma-astro, eval = FALSE}
+cd gwas
+magma --gene-results scz.genes.raw --gene-covar ctd_specificity_astrosub.cov --out scz_celltype_astrosub
+```
+
+MAGMA: BH over all 22 types. scDRS: astrocyte nuclei take their subtype label; mean ± s.e.m. over nuclei (pooled across donors);
+% of nuclei at FDR < 0.1. The panel shows the six subtypes with two neuronal types (L6 CT, PVALB) for scale.
+
+```{r fig6a}
+types_22 <- c(fine_order[1:11], astro_subtypes, "Oligo", "OPC", "Micro-PVM", "Endo", "VLMC")
+shown    <- c("L6 CT", "PVALB", astro_subtypes)
+
+magma_names_22 <- setNames(types_22, gsub("[ /]", "_", types_22))
+magma_astro <- fread(file.path(gwas_dir, "scz_celltype_astrosub.gsa.out"), skip = "VARIABLE")
+magma_astro <- magma_astro[, .(type = magma_names_22[VARIABLE], beta = BETA, se = SE, p = P)][!is.na(type)]
+magma_astro[, FDR := p.adjust(p, "BH")]
+magma_astro[, star := ifelse(FDR < 0.05 & beta > 0, "*", "")]
+
+scores <- merge(scores, astro_barcodes, by = "barcode", all.x = TRUE)
+scores[, type := ifelse(broad == "Astro" & !is.na(astro_subtype), astro_subtype, fine)]
+scdrs_astro <- scores[type %in% shown, .(mean = mean(norm_score), sem = sd(norm_score) / sqrt(.N), pct_sig = 100 * mean(significant)), by = type]
+
+magma_astro <- magma_astro[type %in% shown][, type := factor(type, levels = rev(shown))]
+scdrs_astro[, type := factor(type, levels = rev(shown))]
+
+ggplot(magma_astro, aes(beta, type)) + geom_pointrange(aes(xmin = beta - se, xmax = beta + se)) + geom_text(aes(label = star), nudge_y = 0.3)   # Fig. 6a, left
+ggplot(scdrs_astro, aes(mean, type)) + geom_pointrange(aes(xmin = mean - sem, xmax = mean + sem)) + geom_text(aes(label = sprintf("%.0f%%", pct_sig)), x = max(scdrs_astro$mean) + 1)   # Fig. 6a, right
+```

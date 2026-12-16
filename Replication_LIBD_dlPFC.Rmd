@@ -1,0 +1,300 @@
+---
+title: "Replication in the LIBD dorsolateral prefrontal cortex Visium cohort"
+author: "J. Leon"
+output: html_document
+---
+
+Kwon et al. 2026 (LIBD) dorsolateral prefrontal cortex (dlPFC) Visium, GEO GSE307403: 31 CON and 32 SCZ donors, one section each,
+re-analysed from the Space Ranger output with our pipeline (their differential-expression calls are not used).
+Our ACC data are on Synapse (syn61253365); the ACC tables used here are written by the other files of this repository.
+Steps on the full objects (Seurat, BANKSY, cell2location) were run on a SLURM cluster.
+
+Figures: Fig. 2j (left); Extended Data Fig. 2a–g.
+
+```{r setup}
+library(Seurat)
+library(harmony)
+library(Banksy)
+library(SpatialExperiment)
+library(limma)
+library(edgeR)
+library(Matrix)
+library(data.table)
+library(ggplot2)
+library(lmerTest)
+library(fgsea)
+library(msigdbr)
+
+libd_dir <- "external/LIBD_GSE307403"      # GEO GSE307403 Space Ranger files + the donor table of Kwon et al.; see README
+acc_dir  <- "results"                      # ACC tables and objects written by the other files
+c2l_dir  <- "c2l"                          # cell2location bundles
+out_dir  <- "results/replication"
+dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+
+reactive_20 <- c("GFAP", "VIM", "SERPINA3", "CD44", "CHI3L1", "CHI3L2", "C3", "TIMP1", "CP", "OSMR",
+                 "STC1", "CXCL14", "IFI6", "AQP1", "AQP4", "TNC", "HSPB1", "A2M", "GBP2", "EMP1")   # ACC reactive-astrocyte program (Fig. 2)
+layers <- c("L1", "L2/3/4", "L5", "L6", "WM")
+cliff <- function(con, scz) mean(sign(outer(scz, con, "-")))                           # Cliff's delta, SCZ vs CON
+
+# Donor-pseudobulk limma-voom, SCZ vs CON; a categorical covariate with one level in the subset is dropped
+pseudobulk_de <- function(counts, meta, donor, dx, factors, numerics, min_donors, impute = FALSE) {
+  donors <- factor(meta[[donor]])
+  if (nlevels(donors) < 2 * min_donors) return(NULL)
+  summed <- as.matrix(counts %*% t(fac2sparse(donors)))                                 # genes x donors
+  info <- unique(meta[, c(donor, dx, factors, numerics)])
+  info <- info[match(colnames(summed), info[[donor]]), ]
+  info$Dx <- factor(as.character(info[[dx]]), levels = c("CON", "SCZ"))
+  if (sum(info$Dx == "CON") < min_donors || sum(info$Dx == "SCZ") < min_donors) return(NULL)
+  if (impute) for (v in numerics) info[[v]][is.na(info[[v]])] <- median(info[[v]], na.rm = TRUE)
+  summed <- summed[!grepl("^(MT-|MTRNR|RPL|RPS|MRPL|MRPS)", rownames(summed)), ]
+  y <- DGEList(summed)
+  y <- y[filterByExpr(y, group = info$Dx), , keep.lib.sizes = FALSE]
+  if (nrow(y) < 200) return(NULL)
+  y <- calcNormFactors(y)
+  factors <- factors[sapply(factors, function(f) length(unique(info[[f]])) > 1)]
+  design <- model.matrix(reformulate(c("Dx", factors, numerics)), data = info)
+  tt <- topTable(eBayes(lmFit(voom(y, design), design)), coef = "DxSCZ", number = Inf, sort.by = "none")
+  data.table(gene = rownames(tt), n_CON = sum(info$Dx == "CON"), n_SCZ = sum(info$Dx == "SCZ"), logFC = tt$logFC, P = tt$P.Value, padj = tt$adj.P.Val)
+}
+
+# Raw counts + metadata as a MatrixMarket bundle for cell2location
+write_bundle <- function(counts, meta, prefix) {
+  dir.create(dirname(prefix), recursive = TRUE, showWarnings = FALSE)
+  writeMM(as(counts, "CsparseMatrix"), paste0(prefix, "_matrix.mtx"))
+  writeLines(rownames(counts), paste0(prefix, "_genes.tsv"))
+  writeLines(colnames(counts), paste0(prefix, "_barcodes.tsv"))
+  write.csv(meta, paste0(prefix, "_meta.csv"))
+}
+```
+
+## 1. Build, BANKSY domains and layers
+
+In-tissue spots of the 63 sections with ≥ 200 genes, ≥ 500 UMIs and < 30 % mitochondrial reads. BANKSY as in the ACC (λ = 0.2, k_geom = 6,
+sections offset in x so that neighbours never cross sections), Harmony on section, resolution 0.5 (13 domains). Each domain gets the layer whose
+marker score (z across spots) is highest; L4 is not resolved at this resolution, so the upper layer is L2/3/4.
+
+```{r libd-build}
+demo <- fread(file.path(libd_dir, "stabl_demo.csv"))
+setnames(demo, c("Brain Number (ID)", "PrimaryDx"), c("Donor", "Dx"))
+demo[, Diagnosis := ifelse(grepl("schiz", Dx, ignore.case = TRUE), "SCZ", "CON")]
+
+read_section <- function(matrix_file) {                                    # GSM*_Br*_matrix.mtx.gz, _features, _barcodes, -tissue_positions
+  stem <- sub("_matrix\\.mtx\\.gz$", "", matrix_file)
+  m <- readMM(matrix_file)
+  rownames(m) <- fread(paste0(stem, "_features.tsv.gz"), header = FALSE)$V2
+  colnames(m) <- paste0(basename(stem), "|", fread(paste0(stem, "_barcodes.tsv.gz"), header = FALSE)$V1)
+  pos <- fread(paste0(stem, "-tissue_positions.csv.gz"), header = FALSE)
+  if (!grepl("^[ACGT]", pos[[1]][1])) pos <- pos[-1]
+  pos <- pos[as.integer(V2) == 1][, spot := paste0(basename(stem), "|", V1)]           # in-tissue spots
+  keep <- intersect(colnames(m), pos$spot)
+  pos <- pos[match(keep, spot)]
+  list(counts = as(m[!duplicated(rownames(m)), keep], "CsparseMatrix"),
+       meta = data.frame(Sample = basename(stem), array_row = as.integer(pos$V3), array_col = as.integer(pos$V4), row.names = keep))
+}
+sections <- lapply(list.files(libd_dir, pattern = "_matrix\\.mtx\\.gz$", full.names = TRUE), read_section)
+genes <- Reduce(intersect, lapply(sections, function(s) rownames(s$counts)))
+libd <- CreateSeuratObject(do.call(cbind, lapply(sections, function(s) s$counts[genes, ])), assay = "Spatial",
+                           meta.data = do.call(rbind, lapply(sections, `[[`, "meta")))
+libd$Donor <- regmatches(libd$Sample, regexpr("Br[0-9]+", libd$Sample))
+for (v in c("Diagnosis", "Sex", "Age", "PMI")) libd[[v]] <- demo[[v]][match(libd$Donor, demo$Donor)]
+libd[["percent.mt"]] <- PercentageFeatureSet(libd, pattern = "^MT-")
+libd <- subset(libd, subset = nFeature_Spatial >= 200 & nCount_Spatial >= 500 & percent.mt < 30)
+qc_summary <- as.data.table(libd@meta.data)[, .(n_spots = .N, med_UMI = median(nCount_Spatial), med_genes = median(nFeature_Spatial)), by = .(Sample, Donor, Diagnosis)]
+qc_summary[, slide := regmatches(Sample, regexpr("V[0-9A-Z]+-[0-9]+", Sample))]           # capture slide (16)
+
+libd <- FindVariableFeatures(NormalizeData(libd, normalization.method = "RC", scale.factor = 5000), nfeatures = 2000)
+brain_features <- grep("^MT-|^RP[SL][0-9]|^MRPL|^MRPS", VariableFeatures(libd), value = TRUE, invert = TRUE)
+x_offset <- (as.integer(factor(libd$Sample)) - 1) * (diff(range(libd$array_col)) + 50)
+spe <- SpatialExperiment(assays = list(logcounts = as.matrix(GetAssayData(libd, assay = "Spatial", layer = "data")[brain_features, ])),
+                         spatialCoords = cbind(sdimx = libd$array_col + x_offset, sdimy = libd$array_row), colData = DataFrame(sample_id = libd$Sample))
+spe <- computeBanksy(spe, assay_name = "logcounts", k_geom = 6, compute_agf = TRUE, seed = 1)
+spe <- runBanksyPCA(spe, use_agf = TRUE, lambda = 0.2, npcs = 30, group = "sample_id", seed = 1)
+banksy_pca <- reducedDim(spe, grep("PCA", reducedDimNames(spe), value = TRUE)[1])
+dimnames(banksy_pca) <- list(colnames(libd), paste0("bpca_", seq_len(ncol(banksy_pca))))
+libd[["banksy_pca"]] <- CreateDimReducObject(embeddings = banksy_pca, key = "bpca_", assay = "Spatial")
+libd <- RunHarmony(libd, group.by.vars = "Sample", reduction = "banksy_pca", reduction.save = "harmony", project.dim = FALSE)
+libd <- RunUMAP(libd, reduction = "harmony", dims = 1:20)
+saveRDS(libd, file.path(out_dir, "libd_dlpfc_banksy.rds"))                                # read by Replication_Ruzicka.Rmd
+libd <- FindClusters(FindNeighbors(libd, reduction = "harmony", dims = 1:20), resolution = 0.5)
+libd$BANKSY_domain <- libd$seurat_clusters
+
+libd <- NormalizeData(libd)
+layer_markers <- list(L1 = c("AQP4", "FABP7", "SPARC", "RELN", "GFAP"), `L2/3/4` = c("CUX2", "LAMP5", "HPCAL1", "CCK"),
+                      L5 = c("PCP4", "FEZF2", "TRABD2A", "RORB"), L6 = c("FOXP2", "TLE4", "KRT17", "NR4A2"), WM = c("MBP", "MOBP", "PLP1", "MOG"))
+expr <- LayerData(libd, assay = "Spatial", layer = "data")
+layer_z <- scale(sapply(layer_markers, function(g) colMeans(expr[intersect(g, rownames(expr)), , drop = FALSE])))
+domain_layer <- sapply(split(seq_len(nrow(layer_z)), libd$BANKSY_domain), function(i) names(which.max(colMeans(layer_z[i, , drop = FALSE]))))
+libd$domain_layer <- unname(domain_layer[as.character(libd$BANKSY_domain)])
+```
+
+## 2. SCZ vs CON per BANKSY domain, donor pseudobulk
+
+`~ diagnosis + sex + age + PMI` (missing age or PMI set to the median of the donors in that domain), ≥ 5 donors per group; tiers as in section 2.
+The 20-gene program score was also compared per domain on donor means (Wilcoxon, Cliff's δ).
+
+```{r libd-de}
+libd_counts <- LayerData(libd, assay = "Spatial", layer = "counts")
+libd_de <- list()
+for (d_id in levels(libd$BANKSY_domain)) {
+  spots <- which(libd$BANKSY_domain == d_id)
+  res <- pseudobulk_de(libd_counts[, spots], libd@meta.data[spots, ], "Donor", "Diagnosis", "Sex", c("Age", "PMI"), min_donors = 5, impute = TRUE)
+  if (!is.null(res)) libd_de[[d_id]] <- res[, `:=`(domain = d_id, layer = domain_layer[[d_id]])]
+}
+libd_de <- rbindlist(libd_de)
+fwrite(libd_de, file.path(out_dir, "libd_pseudobulk_DE_by_domain.csv"))
+```
+
+## 3. Cohort quality control, UMAPs and example sections (Extended Data Fig. 2a–c)
+
+```{r ed2abc}
+set.seed(1)
+spot_qc <- as.data.table(libd@meta.data)[, .SD[sample(.N, min(.N, 800))], by = Sample]   # ≤ 800 spots per section
+ggplot(melt(spot_qc[, .(Donor, Diagnosis, nCount_Spatial, nFeature_Spatial, percent.mt)], id.vars = c("Donor", "Diagnosis")), aes(value, Donor, fill = Diagnosis)) +
+  geom_violin(scale = "width") + facet_wrap(~ variable, scales = "free_x")                                         # Extended Data Fig. 2a
+
+umap <- data.table(libd@meta.data, Embeddings(libd, "umap"))[, slide := regmatches(Sample, regexpr("V[0-9A-Z]+-[0-9]+", Sample))]
+set.seed(1)
+umap <- umap[, .SD[sample(.N, min(.N, ceiling(45000 * .N / nrow(umap))))], by = BANKSY_domain]                   # ~45,000 spots for plotting
+for (v in c("BANKSY_domain", "domain_layer", "Diagnosis", "Sex", "Age", "slide"))
+  print(ggplot(umap, aes(umap_1, umap_2, colour = .data[[v]])) + geom_point(size = 0.1))                       # Extended Data Fig. 2b
+
+qc_summary[, integrity := scale(med_genes) + scale(med_UMI) + 0.5 * scale(n_spots)]                             # three best sections per group
+shown <- qc_summary[order(-integrity), head(Sample, 3), by = Diagnosis]$V1
+for (v in c("domain_layer", "BANKSY_domain"))
+  print(ggplot(libd@meta.data[libd$Sample %in% shown, ], aes(array_col, -array_row * sqrt(3), colour = .data[[v]])) +
+        geom_point(size = 0.3) + coord_fixed() + facet_wrap(~ Sample, nrow = 1))                                # Extended Data Fig. 2c
+```
+
+## 4. Deconvolution with the ACC reference (cell2location)
+
+The same number of spots is drawn from every section (≈ 40,000 in total). Reference: the ACC snRNA-seq nuclei in seven broad classes
+(OPC merged into Oligo), up to 3,000 per class, donor as batch. The subsample is also used for the layer markers, the program score per layer
+and Extended Data Fig. 5f.
+
+```{r c2l-bundles}
+set.seed(42)
+per_section <- ceiling(40000 / length(unique(libd$Sample)))
+subsample <- unlist(lapply(split(colnames(libd), libd$Sample), function(s) if (length(s) <= per_section) s else sample(s, per_section)), use.names = FALSE)
+write_bundle(libd_counts[, subsample], libd@meta.data[subsample, c("Sample", "Donor", "Diagnosis", "BANKSY_domain", "domain_layer")],
+             file.path(c2l_dir, "libd/visium"))
+
+acc <- readRDS(file.path(acc_dir, "snRNAseq/SCZ_combined_multiRNA_sgl_fil.rds"))
+acc$c2l_label <- ifelse(acc$new_annotation == "OPC", "Oligo", as.character(acc$new_annotation))
+set.seed(42)
+reference <- unlist(lapply(split(colnames(acc), acc$c2l_label), function(s) if (length(s) <= 3000) s else sample(s, 3000)), use.names = FALSE)
+write_bundle(LayerData(acc, assay = "RNA", layer = "counts")[, reference], acc@meta.data[reference, c("c2l_label", "Donor")],
+             file.path(c2l_dir, "acc_reference/sc_ref"))
+```
+
+```{python c2l, eval = FALSE}
+import scanpy as sc
+import pandas as pd
+from cell2location.models import RegressionModel, Cell2location
+from cell2location.utils.filtering import filter_genes
+
+def read_bundle(prefix):
+    adata = sc.read_mtx(prefix + "_matrix.mtx").T
+    adata.var_names = [l.strip() for l in open(prefix + "_genes.tsv")]
+    adata.obs_names = [l.strip() for l in open(prefix + "_barcodes.tsv")]
+    adata.obs = adata.obs.join(pd.read_csv(prefix + "_meta.csv", index_col = 0))
+    adata.var_names_make_unique()
+    return adata
+
+def reference_signatures(prefix):
+    ref = read_bundle(prefix)
+    ref = ref[:, filter_genes(ref, cell_count_cutoff = 5, cell_percentage_cutoff2 = 0.03, nonz_mean_cutoff = 1.12)].copy()
+    RegressionModel.setup_anndata(adata = ref, labels_key = "c2l_label", batch_key = "Donor")
+    model = RegressionModel(ref)
+    model.train(max_epochs = 250, accelerator = "cpu")
+    ref = model.export_posterior(ref, sample_kwargs = {"num_samples": 1000, "accelerator": "cpu"})
+    names = ref.uns["mod"]["factor_names"]
+    signatures = ref.varm["means_per_cluster_mu_fg"][[f"means_per_cluster_mu_fg_{n}" for n in names]].copy()
+    signatures.columns = names
+    return signatures
+
+def map_spots(signatures, prefix, out_file):
+    vis = read_bundle(prefix)
+    vis = vis[:, [g for g in vis.var_names if g in signatures.index]].copy()
+    Cell2location.setup_anndata(adata = vis)
+    model = Cell2location(vis, cell_state_df = signatures.loc[vis.var_names], N_cells_per_location = 10, detection_alpha = 20)
+    model.train(max_epochs = 3000, batch_size = None, train_size = 1, accelerator = "cpu")
+    vis = model.export_posterior(vis, sample_kwargs = {"num_samples": 1000, "batch_size": model.adata.n_obs, "accelerator": "cpu"})
+    q05 = vis.obsm["q05_cell_abundance_w_sf"].copy()
+    q05.columns = [c.replace("q05cell_abundance_w_sf_", "") for c in q05.columns]
+    q05.join(vis.obs).rename_axis("spot_id").to_csv(out_file)
+
+map_spots(reference_signatures("c2l/acc_reference/sc_ref"), "c2l/libd/visium", "c2l/libd/abundance_acc_reference.csv")
+```
+
+## 5. Layer markers, composition and program score (Extended Data Fig. 2d–f)
+
+(e) Spot fractions of the seven classes, mean per donor and layer; Cliff's δ per class and layer (labelled when |δ| ≥ 0.33; none is).
+(f) 20-gene program score per spot, median per donor and layer, mean over the five layers; `score ~ diagnosis + sex + age + PMI + (1 | capture slide)`,
+one-sided P for SCZ > CON.
+
+```{r ed2def}
+sub40k <- NormalizeData(subset(libd, cells = subsample))
+layer_genes <- c("RELN", "AQP4", "SPARC", "CUX2", "LAMP5", "RORB", "PCP4", "FEZF2", "FOXP2", "TLE4", "KRT17", "MBP", "MOBP", "PLP1")
+dots <- rbindlist(lapply(layer_genes, function(g) data.table(gene = g, layer = sub40k$domain_layer,
+  expr = LayerData(sub40k, assay = "Spatial", layer = "data")[g, ])[, .(pct = 100 * mean(expr > 0), mean = mean(expr)), by = .(gene, layer)]))
+dots[, z := scale(mean)[, 1], by = gene]
+ggplot(dots, aes(factor(gene, layer_genes), factor(layer, rev(layers)), size = pct, fill = z)) + geom_point(shape = 21)   # Extended Data Fig. 2d
+
+abundance <- fread(file.path(c2l_dir, "libd/abundance_acc_reference.csv"))
+classes <- c("Astro", "Oligo", "Neuron_Ex", "Neuron_Inh", "Micro-PVM", "Endo", "Pericytes")
+fractions <- cbind(abundance[, .(Donor, Diagnosis, layer = domain_layer)], abundance[, ..classes] / rowSums(abundance[, ..classes]))
+composition <- melt(fractions, id.vars = c("Donor", "Diagnosis", "layer"), variable.name = "cell_type", value.name = "frac")[
+  cell_type %in% c("Astro", "Micro-PVM", "Oligo", "Neuron_Ex", "Neuron_Inh") & layer %in% layers, .(frac = mean(frac)), by = .(Donor, Diagnosis, layer, cell_type)]
+composition[, .(cliff = cliff(frac[Diagnosis == "CON"], frac[Diagnosis == "SCZ"])), by = .(cell_type, layer)]
+ggplot(composition, aes(factor(layer, layers), frac, colour = Diagnosis, group = Diagnosis)) +
+  stat_summary(fun.data = mean_se) + stat_summary(fun = mean, geom = "line") + facet_wrap(~ cell_type, scales = "free_y")   # Extended Data Fig. 2e
+
+sub40k <- AddModuleScore(sub40k, features = list(intersect(reactive_20, rownames(sub40k))), name = "Reactive", assay = "Spatial")
+by_layer <- as.data.table(sub40k@meta.data)[domain_layer %in% layers, .(score = median(Reactive1)), by = .(Donor, Diagnosis, domain_layer)]
+libd_donors <- merge(by_layer[, .(score = mean(score)), by = .(Donor, Diagnosis)], demo[, .(Donor, Sex, Age, PMI)], by = "Donor")
+libd_donors <- merge(libd_donors, qc_summary[, .(Donor, slide)], by = "Donor")[, Diagnosis := factor(Diagnosis, levels = c("CON", "SCZ"))]
+model <- coef(summary(lmer(score ~ Diagnosis + Sex + Age + PMI + (1 | slide), data = libd_donors)))["DiagnosisSCZ", ]
+pt(-model[["t value"]], model[["df"]])                                                          # one-sided P printed on the panel
+ggplot(libd_donors, aes(Diagnosis, score)) + geom_boxplot(outlier.shape = NA) + geom_jitter(width = 0.13)   # Extended Data Fig. 2f
+```
+
+## 6. ACC against dlPFC, layer by layer (Extended Data Fig. 2g, Fig. 2j left)
+
+dlPFC domains are pooled to layers (mean log2FC). Extended Data Fig. 2g: every gene the ACC Visium MAST calls in that layer (adjusted P < 0.05,
+fold change > 1.2; housekeeping/artefact genes removed), ACC L2/3 matched to dlPFC L2/3/4. Fig. 2j (left): the 20 program genes.
+
+```{r ed2g}
+acc_visium <- fread(file.path(acc_dir, "Visium/MAST_SCZvsCON_all.csv"))[domain %in% c("L1", "L2/3", "L5", "L6", "WM") & !is.na(avg_log2FC)]
+acc_visium[, layer := ifelse(domain == "L2/3", "L2/3/4", domain)]
+libd_layer <- libd_de[layer %in% layers, .(pfc = mean(logFC)), by = .(gene, layer)]
+housekeeping <- c("GAPDH", "B2M", "EEF1A1", "EEF1A2", "EEF1G", "EEF2", "FTH1", "FTL", "UBC", "UBA52", "UBB", "MALAT1", "NEAT1", "XIST", "KCNQ1OT1",
+                  "HSP90AA1", "HSP90AB1", "HBA1", "HBA2", "HBB", "HBD", "HBG1", "HBG2", "ALAS2")
+artefact <- "^(RPL|RPS|MRPL|MRPS|MT-|MTRNR|HSPA|HSPB|EIF[0-9]|ENSG|LINC|MIR[0-9])|-(AS|IT)[0-9]+$"
+ed2g <- merge(acc_visium[!gene %in% housekeeping & !grepl(artefact, gene), .(gene, layer, acc = avg_log2FC, acc_padj = p_val_adj)],
+              libd_layer, by = c("gene", "layer"))
+ed2g <- ed2g[acc_padj < 0.05 & abs(acc) > log2(1.2)]
+ed2g[, .(concordant = mean(sign(acc) == sign(pfc)), rho = cor(acc, pfc, method = "spearman"), n = .N), by = layer]
+ggplot(ed2g, aes(acc, pfc, colour = sign(acc) == sign(pfc))) + geom_point(size = 0.5) + facet_wrap(~ factor(layer, layers), nrow = 1)   # Extended Data Fig. 2g
+
+blood <- c("HBB", "HBA1", "HBA2", "HBA", "HBD", "HBG1", "HBG2", "ALAS2", "TTR", "MTRNR2L8", "MTRNR2L12")
+fig2j <- merge(acc_visium[gene %in% reactive_20, .(gene, layer, acc = avg_log2FC)], libd_layer[gene %in% reactive_20], by = c("gene", "layer"))
+fig2j[, .(concordant = mean(sign(acc) == sign(pfc)), rho = cor(acc, pfc, method = "spearman"), n = .N), by = layer]
+ggplot(fig2j, aes(acc, pfc, colour = sign(acc) == sign(pfc), label = gene)) + geom_point() + geom_text(size = 2) + facet_wrap(~ layer, ncol = 2)   # Fig. 2j (left)
+```
+
+The same layer tables (blood genes removed) give the genome-wide ρ per layer, and fgsea on the dlPFC log2FC (GO:BP + Reactome, 15–500 genes,
+tissue-irrelevant terms removed) compared with the ACC Visium GSEA (pathways at ACC FDR < 0.1 and dlPFC FDR < 0.25).
+
+```{r libd-gsea}
+all_layers <- merge(acc_visium[!gene %in% blood, .(acc = mean(avg_log2FC)), by = .(gene, layer)], libd_layer[!gene %in% blood], by = c("gene", "layer"))
+all_layers[, .(rho = cor(acc, pfc, method = "spearman"), n = .N), by = layer]
+pathways <- rbind(msigdbr(species = "Homo sapiens", collection = "C5", subcollection = "BP"),
+                  msigdbr(species = "Homo sapiens", collection = "C2", subcollection = "CP:REACTOME"))
+pathways <- split(pathways$gene_symbol, pathways$gs_name)
+off_tissue <- "KERATINO|EPIDERM|HAIR_|TOOTH|ODONTO|AMELOBLAST|LENS|CORNIF|CARDIAC|HEART_MORPHO|B_CELL_ACTIV|THYMO|SPERMAT|OOCYTE|OVULAT"
+pathways <- pathways[!grepl(paste0(off_tissue, "|RETINA_LAYER|PHOTORECEPTOR_CELL|ALCOHOL|ETHANOL"), names(pathways))]
+libd_gsea <- libd_layer[!gene %in% blood, as.data.table(fgsea(pathways, sort(setNames(pfc, gene), decreasing = TRUE), minSize = 15, maxSize = 500)), by = layer]
+acc_gsea <- fread(file.path(acc_dir, "GSEA/fgsea_Visium_domains.csv"))[, layer := ifelse(domain == "L2/3", "L2/3/4", domain)]
+nes <- merge(acc_gsea[, .(pathway, layer, acc_NES = NES, acc_FDR = FDR)], libd_gsea[, .(pathway, layer, NES, padj)], by = c("pathway", "layer"))
+nes[acc_FDR < 0.1 & padj < 0.25, .(n = .N, rho = cor(acc_NES, NES, method = "spearman"), same_sign = mean(sign(acc_NES) == sign(NES)))]
+```
