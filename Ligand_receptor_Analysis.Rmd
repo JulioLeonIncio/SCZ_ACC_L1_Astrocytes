@@ -4,7 +4,7 @@ author: "J. Leon"
 output: html_document
 ---
 
-14 snRNA-seq donors (7 CON, 7 SCZ) and the layer-1 Visium spots. Raw data and the processed objects are on Synapse (syn61253365).
+14 snRNA-seq donors (7 CON, 7 SCZ) and the layer-1 Visium spots. The processed data are on Synapse (syn78726945).
 The atlas comes from `sn_RNA_seq_analysis_DGE.Rmd`; the astrocyte subtypes (L1 = ILA, GM_I–GM_IV, WM) from the astrocyte notebook.
 
 Figures: Fig. 5g–i, Fig. 6b, Fig. 6d; Supplementary Table 9 (inducer ligands and receptors per cell type).

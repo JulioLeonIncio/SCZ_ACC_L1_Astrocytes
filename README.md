@@ -4,9 +4,12 @@ Code for the analyses of the paper (León et al.; preprint: https://www.biorxiv.
 Each main analysis is one R Markdown file that reads top to bottom. Open it in RStudio, set the folders at the top of the
 file, and run the chunks in order. The sections name the figure panels they produce.
 
-Data: the raw and processed files of the anterior cingulate cortex (ACC) snRNA-seq and Visium data are on Synapse,
-project syn61253365 (https://doi.org/10.7303/syn61253365). The per-donor measurement tables of the histology are the
-Source Data files published with the paper.
+Data: the processed files of the anterior cingulate cortex (ACC) snRNA-seq and Visium data are on Synapse, project
+syn78726945 (https://doi.org/10.7303/syn78726945), folder `Resubmission_2026_processed`: the Cell Ranger and CellBender
+output of each snRNA-seq library, the Space Ranger output of each Visium section, count matrices with the nucleus and spot
+annotations, and analysis tables. The sequencing reads and the Cell Ranger and Space Ranger output of 11 of the 14
+snRNA-seq donors and 8 of the 12 Visium sections are in project syn61253365 (https://doi.org/10.7303/syn61253365). The
+per-donor measurement tables of the histology are the Source Data files published with the paper.
 
 ## Files
 
@@ -48,9 +51,12 @@ Every file writes its tables and objects under `results/` and reads what the ear
 All paths are relative to one working folder and are set once at the top of each file.
 
 ```
-sn_RNA_seq/CellBender_results/<library>_cellbender_filtered.h5   CellBender output per library (Synapse)
-sn_RNA_seq/donor_covariates.csv                                   Donor, Diagnosis, Sex, Age, PMI, Batch  (Supplementary Table 1; Donor as in the file names, e.g. 09z)
-Visium/<Space Ranger outs>/                                       one folder per section, as listed in the Visium file (Synapse)
+sn_RNA_seq/CellBender_results/<donor>_<library>_cellbender_filtered.h5
+                                                                  CellBender output per library, e.g. SCZ_09_TFHS000225_cellbender_filtered.h5
+                                                                  (Synapse syn78726945, folder 01_snRNA-seq_CellRanger_CellBender)
+sn_RNA_seq/donor_covariates.csv                                   Donor, Diagnosis, Sex, Age, PMI, Batch  (Supplementary Table 1; Donor as 09z, 53c, ...)
+Visium/<section>/                                                 Space Ranger output per section, e.g. Visium/CON_40/
+                                                                  (Synapse syn78726945, folder 03_Visium_SpaceRanger)
 Visium/donor_covariates.csv                                       Donor, Diagnosis, Sex, Age, PMI  (Donor as CON_40, SCZ_17, ...)
 source_data/Source_Data_*.xlsx                                    the Source Data workbooks of the paper (Histology_and_clinical.Rmd)
 gwas/                                                             PGC3 schizophrenia summary statistics (European ancestry, GRCh37), NCBI37.3.gene.loc,

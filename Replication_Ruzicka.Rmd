@@ -8,7 +8,7 @@ Ruzicka et al. 2024 prefrontal snRNA-seq, re-analysed from the nuclei with our p
 not used). Donor = corrected ID + cohort (the pooled identifier SZ57 is split by cohort): 99 donors in our DE set (56 CON, 43 SCZ);
 95 donors (53 CON, 42 SCZ) with ≥ 30 astrocyte nuclei in the subtype analyses. The published Ruzicka et al. analysis used 90 donors.
 The Ruzicka astrocyte subclusters are also mapped onto the LIBD dlPFC Visium sections (see Replication_LIBD_dlPFC.Rmd).
-Our ACC data are on Synapse (syn61253365); the ACC tables used here are written by the other files of this repository.
+Our ACC data are on Synapse (syn78726945); the ACC tables used here are written by the other files of this repository.
 Steps on the full objects (Seurat, MAST, cell2location) were run on a SLURM cluster.
 
 Figures: Fig. 3h, 4f; Extended Data Fig. 5a–g; Supplementary Table 8.

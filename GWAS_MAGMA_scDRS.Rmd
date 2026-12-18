@@ -5,7 +5,7 @@ output: html_document
 ---
 
 Do the genes that carry schizophrenia (SCZ) common-variant risk concentrate in particular cell types of the anterior cingulate cortex?
-Two complementary tests on the 14-donor snRNA-seq object (Synapse syn61253365):
+Two complementary tests on the 14-donor snRNA-seq object (Synapse syn78726945):
 MAGMA gene-property analysis (one regression per cell type on its expression specificity) and scDRS (a risk score for every nucleus).
 
 GWAS: PGC3 SCZ, European-ancestry summary statistics (Trubetskoy et al. 2022). LD reference: 1000 Genomes EUR (MAGMA website).

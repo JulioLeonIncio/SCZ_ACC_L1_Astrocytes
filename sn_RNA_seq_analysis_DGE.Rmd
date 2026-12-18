@@ -4,13 +4,14 @@ author: "J. Leon"
 output: html_document
 ---
 
-14 donors (7 CON, 7 SCZ). Raw data and the processed object are on Synapse (syn61253365).
+14 donors (7 CON, 7 SCZ). The Cell Ranger and CellBender output of each library and the processed data are on Synapse (syn78726945).
 The heavy steps (CellBender, Seurat processing and MAST) were run on a Linux server; the rest on a laptop.
 
 Figures: Fig. 3a–c, 3f; Extended Data Fig. 3.
 
 ```{r setup}
 library(Seurat)
+library(scCustomize)        # reads the CellBender output
 library(harmony)
 library(stringr)
 library(purrr)
@@ -35,10 +36,10 @@ Ambient RNA was removed with CellBender 0.3.2 (`remove-background`) from the Cel
 
 ```{r read}
 files <- c(
-  ACC_09z = "TFHS000225", ACC_53c = "TFHS000227", ACC_17z = "TFHS000970", ACC_38z = "TFHS000971",
-  ACC_40c = "TFHS000972", ACC_42c = "TFHS000973", ACC_19z = "TFHS000974", ACC_43c = "TFHS000975",
-  ACC_59c = "TFHS000977", ACC_47z = "TFHS000976", ACC_65c = "TFHS001105", ACC_66c = "TFHS001106",
-  ACC_27z = "TFHS001107", ACC_41z = "TFHS001108")
+  ACC_09z = "SCZ_09_TFHS000225", ACC_53c = "CON_53_TFHS000227", ACC_17z = "SCZ_17_TFHS000970", ACC_38z = "SCZ_38_TFHS000971",
+  ACC_40c = "CON_40_TFHS000972", ACC_42c = "CON_42_TFHS000973", ACC_19z = "SCZ_19_TFHS000974", ACC_43c = "CON_43_TFHS000975",
+  ACC_59c = "CON_59_TFHS000977", ACC_47z = "SCZ_47_TFHS000976", ACC_65c = "CON_65_TFHS001105", ACC_66c = "CON_66_TFHS001106",
+  ACC_27z = "SCZ_27_TFHS001107", ACC_41z = "SCZ_41_TFHS001108")
 files <- setNames(file.path(data_dir, "CellBender_results", paste0(files, "_cellbender_filtered.h5")), names(files))
 
 male_ids  <- c("ACC_17z", "ACC_19z", "ACC_47z", "ACC_27z", "ACC_42c", "ACC_43c", "ACC_59c")
@@ -47,8 +48,8 @@ batch_map <- c(ACC_65c = "Batch_3", ACC_66c = "Batch_3", ACC_27z = "Batch_3", AC
                ACC_09z = "Batch_1", ACC_53c = "Batch_1")           # all others: Batch_2
 
 read_donor <- function(h5_file, sample_id) {
-  # CellBender files that Read10X_h5 cannot open were repacked once with:  ptrepack --complevel 5 in.h5:/matrix out.h5:/matrix
-  counts <- Read10X_h5(h5_file, use.names = TRUE)
+  # count matrix of the CellBender output
+  counts <- Read_CellBender_h5_Mat(h5_file, use.names = TRUE)
   obj <- CreateSeuratObject(counts = counts, project = sample_id)
   obj <- RenameCells(obj, new.names = paste(sample_id, colnames(obj), sep = "_"))
 

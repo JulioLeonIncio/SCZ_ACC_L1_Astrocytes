@@ -6,7 +6,7 @@ output: html_document
 
 Our ACC astrocyte results against the published Ruzicka et al. 2024 table and our re-analysis of the same cohort (SCZ), and the
 astrocyte DE tables of Mathys et al. 2019 and 2023 (Alzheimer's disease, AD).
-Our ACC data are on Synapse (syn61253365); the ACC tables used here are written by the other files of this repository.
+Our ACC data are on Synapse (syn78726945); the ACC tables used here are written by the other files of this repository.
 
 Figures: Extended Data Fig. 8a–e.
 

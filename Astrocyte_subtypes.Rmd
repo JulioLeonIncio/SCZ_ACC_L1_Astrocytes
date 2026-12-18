@@ -5,7 +5,7 @@ output: html_document
 ---
 
 Visium: 12 ACC sections (6 CON, 6 SCZ). snRNA-seq: astrocyte nuclei of 14 donors (7 CON, 7 SCZ).
-Raw data and the processed objects are on Synapse (syn61253365).
+The processed data are on Synapse (syn78726945).
 The MAST fits and the astrocyte subclustering were run on a Linux server; the rest on a laptop.
 
 Figures: Fig. 4a–e; Extended Data Fig. 4a–g. The Fig. 4d GSEA is in the GSEA file.

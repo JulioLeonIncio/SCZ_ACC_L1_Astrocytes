@@ -6,7 +6,7 @@ output: html_document
 
 Kwon et al. 2026 (LIBD) dorsolateral prefrontal cortex (dlPFC) Visium, GEO GSE307403: 31 CON and 32 SCZ donors, one section each,
 re-analysed from the Space Ranger output with our pipeline (their differential-expression calls are not used).
-Our ACC data are on Synapse (syn61253365); the ACC tables used here are written by the other files of this repository.
+Our ACC data are on Synapse (syn78726945); the ACC tables used here are written by the other files of this repository.
 Steps on the full objects (Seurat, BANKSY, cell2location) were run on a SLURM cluster.
 
 Figures: Fig. 2j (left); Extended Data Fig. 2a–g.

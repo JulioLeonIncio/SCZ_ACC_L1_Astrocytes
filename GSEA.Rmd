@@ -5,7 +5,7 @@ output: html_document
 ---
 
 Pre-ranked GSEA (fgsea) on the SCZ vs CON fold changes of the differential-expression files.
-Raw data and processed objects are on Synapse (syn61253365). Gene sets: MSigDB through the msigdbr package
+The processed data are on Synapse (syn78726945). Gene sets: MSigDB through the msigdbr package
 (GO:BP, Reactome, Hallmark), and published astrocyte stimulation signatures (section 5).
 
 Figures: Fig. 2c, 3g, 4d, 6c.

@@ -4,7 +4,7 @@ author: "J. Leon"
 output: html_document
 ---
 
-12 Visium sections, one per donor (6 CON, 6 SCZ; batches I and II). Space Ranger outputs are on Synapse (syn61253365).
+12 Visium sections, one per donor (6 CON, 6 SCZ; batches I and II). Space Ranger outputs are on Synapse (syn78726945), one folder per section.
 Processing, BANKSY and MAST were run on a Linux server; cell2location and the figure tables on a laptop.
 
 Figures: Fig. 1c–f; Fig. 2a, 2b, 2f–j; Fig. 5f; Extended Data Fig. 1.
@@ -41,15 +41,12 @@ options(future.globals.maxSize = 30 * 1024^3)
 sections <- data.frame(
   id     = c("C_40", "C_42", "C_43", "C_59", "C_65", "C_66", "Z_17", "Z_19", "Z_27", "Z_38", "Z_41", "Z_47"),
   donor  = c("CON_40", "CON_42", "CON_43", "CON_59", "CON_65", "CON_66", "SCZ_17", "SCZ_19", "SCZ_27", "SCZ_38", "SCZ_41", "SCZ_47"),
-  folder = c("Old_Visium/40_results", "Old_Visium/42_results", "Old_Visium/43_results", "Old_Visium/59_results",
-             "Visium_Revision/065/outs", "Visium_Revision/066/outs", "Old_Visium/17_results", "Old_Visium/49_results",
-             "Visium_Revision/027/outs", "Old_Visium/38_results", "Visium_Revision/041/outs", "Old_Visium/47_results"),
   sex    = c("F", "M", "M", "M", "F", "F", "M", "M", "M", "F", "F", "M"),
   batch  = c("I", "I", "I", "I", "II", "II", "I", "I", "II", "I", "II", "I"))
 
 seu_list <- list()
 for (i in seq_len(nrow(sections))) {
-  folder <- file.path(data_dir, sections$folder[i])
+  folder <- file.path(data_dir, sections$donor[i])
   obj <- Load10X_Spatial(data.dir = folder, filename = "filtered_feature_bc_matrix.h5", slice = sections$donor[i])
   obj$Donor <- sections$donor[i]
   obj$State <- substr(sections$donor[i], 1, 3)
